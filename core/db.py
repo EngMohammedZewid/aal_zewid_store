@@ -13,6 +13,7 @@ from core.decimals import (
     decimal_to_text,
 )
 from core.phase1_foundation import apply_phase1, is_production_database
+from core.phase3_purchasing import apply_phase3
 
 DEFAULT_DB_PATH = "store.db"
 TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -972,6 +973,7 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
 
     if not is_production_database(db_path):
         apply_phase1(cursor)
+        apply_phase3(cursor)
 
     _create_indexes(cursor)
 
@@ -1438,6 +1440,13 @@ def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
         row = cursor.fetchone()
         if not row:
             return False, "أمر الشراء غير موجود."
+        if _column_exists(cursor, "purchase_order_items", "quantity_decimal"):
+            cursor.execute(
+                "SELECT 1 FROM purchase_order_items WHERE po_id=? AND quantity_decimal IS NOT NULL LIMIT 1",
+                (po_id,),
+            )
+            if cursor.fetchone() is not None:
+                return False, "ترحيل أمر الشراء العشري غير مفعّل."
         if row["status"] == "تم الاستلام":
             return False, "أمر الشراء مسجل كـ 'تم الاستلام' مسبقاً."
 

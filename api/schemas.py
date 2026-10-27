@@ -89,6 +89,43 @@ class PurchaseOrderIn(BaseModel):
     items: List[POItemIn]
 
 
+class DecimalPOItemIn(BaseModel):
+    """Exact purchase line. Invalid precision is HTTP 422. Saving this line does not post stock."""
+
+    product_id: int
+    purchase_unit_id: int
+    quantity: str
+    conversion_factor: str
+    purchase_unit_cost: str
+
+    @field_validator("quantity", "conversion_factor", "purchase_unit_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("قيمة الشراء يجب أن تكون نصًا عشريًا")
+        return value
+
+
+class DecimalPurchaseOrderIn(BaseModel):
+    supplier_id: int
+    items: List[DecimalPOItemIn]
+
+
+class PurchasePreviewIn(BaseModel):
+    quantity: str
+    conversion_factor: str
+    purchase_unit_cost: str
+    product_id: Optional[int] = None
+    purchase_unit_id: Optional[int] = None
+
+    @field_validator("quantity", "conversion_factor", "purchase_unit_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("قيمة الشراء يجب أن تكون نصًا عشريًا")
+        return value
+
+
 class StockIn(BaseModel):
     new_quantity: int
 

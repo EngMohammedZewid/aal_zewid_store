@@ -96,6 +96,24 @@ def quantize_currency(value):
     return parse_decimal(value).quantize(CURRENCY_QUANTUM, rounding=ROUNDING)
 
 
+def _accept_scale(value, quantum, message):
+    parsed = parse_decimal(value)
+    exact = parsed.quantize(quantum, rounding=ROUNDING)
+    if parsed != exact:
+        raise DecimalInputError(message)
+    return exact
+
+
+def accept_currency(value):
+    """Accept a money amount that is exact at 2 decimal places."""
+    return _accept_scale(value, CURRENCY_QUANTUM, "currency supports at most 2 decimal places")
+
+
+def accept_average_cost(value):
+    """Accept an average cost that is exact at 6 decimal places."""
+    return _accept_scale(value, AVERAGE_COST_QUANTUM, "average cost supports at most 6 decimal places")
+
+
 def quantize_average_cost(value):
     return parse_decimal(value).quantize(AVERAGE_COST_QUANTUM, rounding=ROUNDING)
 
