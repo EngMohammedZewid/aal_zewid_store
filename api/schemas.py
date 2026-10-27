@@ -1,6 +1,8 @@
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from core.decimals import DecimalInputError, accept_quantity
 
 
 class LoginIn(BaseModel):
@@ -25,6 +27,29 @@ class UnitIn(BaseModel):
     cost_price: Optional[float] = None
     selling_price: Optional[float] = None
     is_default: bool = False
+
+
+class BaseUnitIn(BaseModel):
+    unit_name: str
+
+
+class ConversionFactorIn(BaseModel):
+    """Exact conversion text. Invalid precision, zero, and negative values are HTTP 422."""
+
+    conversion_factor: str
+
+    @field_validator("conversion_factor", mode="before")
+    @classmethod
+    def require_exact_conversion_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("معامل التحويل يجب أن يكون نصًا عشريًا")
+        try:
+            parsed = accept_quantity(value)
+        except DecimalInputError as exc:
+            raise ValueError("معامل التحويل غير صالح أو يتجاوز 4 خانات عشرية") from exc
+        if parsed <= 0:
+            raise ValueError("معامل التحويل يجب أن يكون أكبر من صفر")
+        return value
 
 
 class CategoryIn(BaseModel):

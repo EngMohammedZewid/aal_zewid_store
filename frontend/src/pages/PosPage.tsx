@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
+import { FRACTIONAL_POSTING_ENABLED } from "../decimalPolicy";
 import { Modal } from "../components/Modal";
 import {
   EXPENSE_CATEGORIES,
@@ -131,8 +132,8 @@ export function PosPage() {
     const unit = units.find((item) => item.id === unitId);
     if (!unit) return;
     const quantity = Number(qty);
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      setError("الكمية غير صحيحة");
+    if (!FRACTIONAL_POSTING_ENABLED && (!Number.isInteger(quantity) || quantity <= 0)) {
+      setError("الكمية غير صحيحة. البيع الكسري غير مفعّل.");
       return;
     }
     setError("");
@@ -296,9 +297,12 @@ export function PosPage() {
               <select value={unitId ?? ""} onChange={(event) => setUnitId(Number(event.target.value))}>
                 {units.map((unit) => <option key={unit.id} value={unit.id}>{unitLabel(unit.unit_name)} — {money(unit.selling_price)}</option>)}
               </select>
-              <input type="number" min={1} value={qty} onChange={(event) => setQty(event.target.value)} />
+              <input type="number" min={1} step={FRACTIONAL_POSTING_ENABLED ? "0.0001" : "1"} value={qty} onChange={(event) => setQty(event.target.value)} />
               <button className="btn btn-primary" onClick={addToCart}>إضافة للسلة</button>
             </div>
+          )}
+          {selectedProduct && !FRACTIONAL_POSTING_ENABLED && (
+            <p className="note">الكميات الكسرية إعداد مستقبلي. نقطة البيع ما زالت تقبل أعدادًا صحيحة فقط.</p>
           )}
         </section>
       </div>

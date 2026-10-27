@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { Modal } from "../components/Modal";
 import { money, UNIT_OPTIONS, unitLabel } from "../constants";
+import { BASE_UNIT_PRESETS, FRACTIONAL_POSTING_ENABLED, conversionFactorError } from "../decimalPolicy";
 
 type Product = {
   id: number;
@@ -18,9 +19,30 @@ type Product = {
 };
 type Category = { id: number; name: string; description: string | null };
 type Supplier = { id: number; name: string };
-type UnitRow = { unit_name: string; pieces: string; cost: string; selling: string; is_default: boolean };
+type UnitRow = {
+  productUnitId?: number;
+  unit_name: string;
+  pieces: string;
+  cost: string;
+  selling: string;
+  is_default: boolean;
+  decimalConversion: string;
+};
+type UnitConfiguration = {
+  base_unit_name: string | null;
+  fractional_posting_enabled: boolean;
+  weighted_average_cost_enabled: boolean;
+  units: Array<{
+    id: number;
+    unit_name: string;
+    conversion_factor: string | null;
+    calculated_unit_cost: string | null;
+    costing_verified: boolean;
+    legacy_unit_cost: number;
+  }>;
+};
 
-const emptyUnit = (): UnitRow => ({ unit_name: "Piece", pieces: "1", cost: "", selling: "", is_default: true });
+const emptyUnit = (): UnitRow => ({ unit_name: "Piece", pieces: "1", cost: "", selling: "", is_default: true, decimalConversion: "" });
 
 export function InventoryPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -40,6 +62,8 @@ export function InventoryPage() {
   const [error, setError] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
   const [productFormKey, setProductFormKey] = useState(0);
+  const [baseUnitName, setBaseUnitName] = useState("Piece");
+  const [unitConfig, setUnitConfig] = useState<UnitConfiguration | null>(null);
 
   async function load() {
     const params = new URLSearchParams();
@@ -67,22 +91,39 @@ export function InventoryPage() {
     if (product === "new") {
       setEditing("new");
       setUnits([emptyUnit()]);
+      setUnitConfig(null);
+      setBaseUnitName("Piece");
       return;
     }
     setEditing(product);
-    const existing = await api<Array<{ unit_name: string; pieces_per_unit: number; cost_price: number; selling_price: number; is_default: number }>>(`/api/products/${product.id}/units`);
+    const [existing, configuration] = await Promise.all([
+      api<Array<{ id: number; unit_name: string; pieces_per_unit: number; cost_price: number; selling_price: number; is_default: number }>>(`/api/products/${product.id}/units`),
+      api<UnitConfiguration>(`/api/products/${product.id}/unit-configuration`),
+    ]);
+    setUnitConfig(configuration);
+    setBaseUnitName(configuration.base_unit_name || "Piece");
+    const conversions = new Map(configuration.units.map((unit) => [unit.id, unit.conversion_factor || ""]));
     setUnits(existing.length ? existing.map((unit) => ({
+      productUnitId: unit.id,
       unit_name: unit.unit_name,
       pieces: String(unit.pieces_per_unit),
       cost: String(unit.cost_price),
       selling: String(unit.selling_price),
       is_default: Boolean(unit.is_default),
+      decimalConversion: conversions.get(unit.id) || "",
     })) : [emptyUnit()]);
   }
 
   async function saveProduct(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    for (const unit of units) {
+      const conversionError = conversionFactorError(unit.decimalConversion);
+      if (conversionError) {
+        setError(conversionError);
+        return;
+      }
+    }
     const payload = {
       sku: String(form.get("sku") || ""),
       name: String(form.get("name") || ""),
@@ -114,9 +155,20 @@ export function InventoryPage() {
             }),
           });
         }
+        const configuration = await api<UnitConfiguration>(`/api/products/${saved.id}/unit-configuration`);
+        for (const unit of units) {
+          const conversion = unit.decimalConversion.trim();
+          if (!conversion) continue;
+          const match = configuration.units.find((row) => row.unit_name === unit.unit_name);
+          if (!match) continue;
+          await api(`/api/products/${saved.id}/units/${match.id}/conversion`, {
+            method: "PUT",
+            body: JSON.stringify({ conversion_factor: conversion }),
+          });
+        }
       }
       if (editing === "new") {
-        setUnits([{ unit_name: "Piece", pieces: "", cost: "", selling: "", is_default: true }]);
+        setUnits([emptyUnit()]);
         setProductFormKey((key) => key + 1);
         setSavedMessage("تم حفظ المنتج بنجاح. يمكنك إضافة المنتج التالي.");
         setError("");
@@ -160,6 +212,20 @@ export function InventoryPage() {
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "تعذر إضافة التصنيف");
+    }
+  }
+
+  async function saveBaseUnit() {
+    if (!draft) return;
+    try {
+      await api(`/api/products/${draft.id}/base-unit`, {
+        method: "PUT",
+        body: JSON.stringify({ unit_name: baseUnitName }),
+      });
+      setUnitConfig(await api<UnitConfiguration>(`/api/products/${draft.id}/unit-configuration`));
+      setError("");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "تعذر حفظ الوحدة الأساسية");
     }
   }
 
@@ -211,6 +277,7 @@ export function InventoryPage() {
         <Modal title={editing === "new" ? "إضافة منتج" : "تعديل منتج"} onClose={() => setEditing(null)}>
           {savedMessage && editing === "new" && <div className="note">{savedMessage}</div>}
           <form key={productFormKey} className="form-grid" onSubmit={saveProduct}>
+            {error && <div className="error">{error}</div>}
             <label>SKU<input name="sku" defaultValue={draft?.sku || ""} required /></label>
             <label>اسم المنتج<input name="name" defaultValue={draft?.name || ""} required /></label>
             <label>التصنيف
@@ -230,14 +297,30 @@ export function InventoryPage() {
             <label>الكمية<input name="stock_quantity" type="number" defaultValue={draft ? draft.stock_quantity : ""} required /></label>
             <label>حد التنبيه<input name="reorder_level" type="number" defaultValue={draft ? draft.reorder_level : ""} required /></label>
             <h3>وحدات البيع</h3>
+            <p className="note">{FRACTIONAL_POSTING_ENABLED
+              ? "البيع الكسري مفعّل."
+              : "معامل التحويل العشري إعداد فقط. البيع والشراء ما زالا يستخدمان التحويل الحالي، والتكلفة المحسوبة تبقى فارغة حتى تفعيل متوسط التكلفة."}</p>
+            {draft && (
+              <div className="toolbar">
+                <label>الوحدة الأساسية
+                  <select value={baseUnitName} onChange={(event) => setBaseUnitName(event.target.value)}>
+                    {BASE_UNIT_PRESETS.map((name) => <option key={name} value={name}>{unitLabel(name)}</option>)}
+                  </select>
+                </label>
+                <button type="button" className="btn btn-muted" onClick={saveBaseUnit}>حفظ الوحدة الأساسية</button>
+                <span>{unitConfig?.base_unit_name ? `الحالية: ${unitLabel(unitConfig.base_unit_name)}` : "لم يتم تعيين وحدة أساسية"}</span>
+              </div>
+            )}
             {units.map((unit, index) => (
               <div className="toolbar" key={index}>
                 <select value={unit.unit_name} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, unit_name: event.target.value } : row))}>
                   {UNIT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
-                <input placeholder="القطع داخل الوحدة" value={unit.pieces} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, pieces: event.target.value } : row))} />
-                <input placeholder="تكلفة الوحدة" value={unit.cost} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, cost: event.target.value } : row))} />
+                <input placeholder="التحويل الحالي" value={unit.pieces} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, pieces: event.target.value } : row))} />
+                <input placeholder="تكلفة الوحدة المحفوظة" value={unit.cost} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, cost: event.target.value } : row))} />
                 <input placeholder="سعر الوحدة" value={unit.selling} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, selling: event.target.value } : row))} />
+                <input placeholder="معامل التحويل العشري" value={unit.decimalConversion} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, decimalConversion: event.target.value } : row))} />
+                <span>التكلفة المحسوبة: {unitConfig?.units.find((row) => row.id === unit.productUnitId)?.costing_verified ? unitConfig?.units.find((row) => row.id === unit.productUnitId)?.calculated_unit_cost : "غير متاحة"}</span>
                 <label><input type="radio" checked={unit.is_default} onChange={() => setUnits(units.map((row, rowIndex) => ({ ...row, is_default: rowIndex === index })))} /> افتراضية</label>
               </div>
             ))}

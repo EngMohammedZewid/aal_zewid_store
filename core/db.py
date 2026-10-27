@@ -4,6 +4,14 @@ import sqlite3
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from core.decimals import (
+    FRACTIONAL_POSTING_ENABLED,
+    WEIGHTED_AVERAGE_COST_ENABLED,
+    DecimalInputError,
+    accept_quantity,
+    calculated_unit_cost,
+    decimal_to_text,
+)
 from core.phase1_foundation import apply_phase1, is_production_database
 
 DEFAULT_DB_PATH = "store.db"
@@ -276,6 +284,138 @@ def get_unit_price(product_id, unit_id, db_path=DEFAULT_DB_PATH):
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def _phase1_column_ready(cursor, table_name, column_name):
+    return _table_exists(cursor, table_name) and _column_exists(cursor, table_name, column_name)
+
+
+def set_product_base_unit(product_id, unit_name, db_path=DEFAULT_DB_PATH):
+    """Assign one product's base unit without changing stock, price, or cost."""
+    unit_name = (unit_name or "").strip()
+    if not unit_name:
+        return False, "يرجى اختيار الوحدة الأساسية."
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        if not _phase1_column_ready(cursor, "products", "base_unit_id"):
+            return False, "إعداد الوحدة الأساسية غير متاح في قاعدة البيانات هذه."
+        cursor.execute("SELECT id FROM products WHERE id=?", (product_id,))
+        if cursor.fetchone() is None:
+            return False, "المنتج غير موجود"
+        unit_id = _get_or_create_unit(cursor, unit_name)
+        cursor.execute("UPDATE products SET base_unit_id=? WHERE id=?", (unit_id, product_id))
+        conn.commit()
+        return True, {"product_id": product_id, "base_unit_id": unit_id, "base_unit_name": unit_name}
+    except Exception:
+        conn.rollback()
+        return False, "تعذر حفظ الوحدة الأساسية."
+    finally:
+        conn.close()
+
+
+def set_unit_conversion_factor(product_unit_id, conversion_factor, db_path=DEFAULT_DB_PATH):
+    """Store a decimal conversion without changing the legacy conversion or costs."""
+    try:
+        parsed = accept_quantity(conversion_factor)
+    except DecimalInputError:
+        return False, "معامل التحويل غير صالح أو يتجاوز 4 خانات عشرية."
+    if parsed <= 0:
+        return False, "معامل التحويل يجب أن يكون أكبر من صفر."
+    stored = decimal_to_text(parsed)
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        if not _phase1_column_ready(cursor, "product_units", "conversion_factor_decimal"):
+            return False, "إعداد التحويل العشري غير متاح في قاعدة البيانات هذه."
+        cursor.execute("SELECT id FROM product_units WHERE id=?", (product_unit_id,))
+        if cursor.fetchone() is None:
+            return False, "وحدة المنتج غير موجودة"
+        cursor.execute(
+            "UPDATE product_units SET conversion_factor_decimal=? WHERE id=?",
+            (stored, product_unit_id),
+        )
+        conn.commit()
+        return True, {"product_unit_id": product_unit_id, "conversion_factor": stored}
+    except Exception:
+        conn.rollback()
+        return False, "تعذر حفظ معامل التحويل."
+    finally:
+        conn.close()
+
+
+def get_unit_configuration(product_id, db_path=DEFAULT_DB_PATH):
+    """Return base-unit configuration. Does not create units or assign defaults."""
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, cost_price, selling_price, stock_quantity FROM products WHERE id=?", (product_id,))
+    product = cursor.fetchone()
+    if product is None:
+        conn.close()
+        return False, "المنتج غير موجود"
+    has_base_unit = _phase1_column_ready(cursor, "products", "base_unit_id")
+    has_average_cost = _phase1_column_ready(cursor, "products", "average_cost")
+    has_conversion = _phase1_column_ready(cursor, "product_units", "conversion_factor_decimal")
+    base_unit_id = None
+    base_unit_name = None
+    average_cost = None
+    if has_base_unit or has_average_cost:
+        columns = []
+        if has_base_unit:
+            columns.append("base_unit_id")
+        if has_average_cost:
+            columns.append("average_cost")
+        cursor.execute(f"SELECT {', '.join(columns)} FROM products WHERE id=?", (product_id,))
+        extra = cursor.fetchone()
+        if has_base_unit:
+            base_unit_id = extra["base_unit_id"]
+        if has_average_cost:
+            average_cost = extra["average_cost"]
+    if base_unit_id is not None:
+        cursor.execute("SELECT name FROM units WHERE id=?", (base_unit_id,))
+        unit_row = cursor.fetchone()
+        base_unit_name = unit_row["name"] if unit_row else None
+    conversion_sql = "pu.conversion_factor_decimal" if has_conversion else "NULL"
+    cursor.execute(
+        f"""
+        SELECT pu.id, pu.pieces_per_unit, pu.cost_price, pu.selling_price, pu.is_default,
+               u.name AS unit_name, {conversion_sql} AS conversion_factor
+        FROM product_units pu
+        JOIN units u ON u.id = pu.unit_id
+        WHERE pu.product_id = ? AND pu.is_active = 1
+        ORDER BY pu.is_default DESC, pu.id ASC
+        """,
+        (product_id,),
+    )
+    units = []
+    for row in cursor.fetchall():
+        conversion = row["conversion_factor"]
+        cost = calculated_unit_cost(average_cost, conversion)
+        units.append(
+            {
+                "id": row["id"],
+                "unit_name": row["unit_name"],
+                "legacy_conversion": row["pieces_per_unit"],
+                "legacy_unit_cost": row["cost_price"],
+                "selling_price": row["selling_price"],
+                "is_default": row["is_default"],
+                "conversion_factor": conversion,
+                "calculated_unit_cost": decimal_to_text(cost) if cost is not None else None,
+                "costing_verified": cost is not None,
+            }
+        )
+    conn.close()
+    return True, {
+        "product_id": product["id"],
+        "stock_quantity": product["stock_quantity"],
+        "cost_price": product["cost_price"],
+        "selling_price": product["selling_price"],
+        "base_unit_id": base_unit_id,
+        "base_unit_name": base_unit_name,
+        "fractional_posting_enabled": FRACTIONAL_POSTING_ENABLED,
+        "weighted_average_cost_enabled": WEIGHTED_AVERAGE_COST_ENABLED,
+        "units": units,
+    }
 
 
 def _seed_default_product_units(cursor):

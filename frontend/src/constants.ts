@@ -10,6 +10,9 @@ export const UNIT_OPTIONS = [
   { value: "Dozen", label: "دستة" },
   { value: "Box", label: "علبة" },
   { value: "Carton", label: "كرتونة" },
+  { value: "Sheet", label: "لوح" },
+  { value: "Kilogram", label: "كيلوغرام" },
+  { value: "Meter", label: "متر" },
 ];
 
 const UNIT_LABELS: Record<string, string> = Object.fromEntries(UNIT_OPTIONS.map((unit) => [unit.value, unit.label]));
