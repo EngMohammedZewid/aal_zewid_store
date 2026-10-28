@@ -16,6 +16,9 @@ type Overview = {
   profit_margin: number;
   unvalued_sales_count?: number;
   unvalued_sales_subtotal?: number;
+  valuation?: string;
+  purchase_return_variance?: number;
+  inventory_value?: number;
 };
 
 type Charts = {
@@ -58,6 +61,10 @@ export function AnalyticsPage() {
     ["هامش الربح", `${money(overview.profit_margin)}%`],
     ["إجمالي المصروفات", money(overview.expenses_total)],
   ] : [];
+  if (overview?.valuation === "snapshot") {
+    cards.push(["قيمة المخزون العشري", money(overview.inventory_value || 0)]);
+    cards.push(["فرق سعر مرتجع الشراء", money(overview.purchase_return_variance || 0)]);
+  }
 
   return (
     <div>
@@ -66,7 +73,7 @@ export function AnalyticsPage() {
         <button className="btn btn-green" onClick={download}>تصدير التقرير (CSV)</button>
       </div>
       <div className="note">
-        {overview?.unvalued_sales_count === undefined
+        {overview?.valuation !== "snapshot"
           ? "التقرير الحالي يستخدم سعر التكلفة الحالي وكمية المخزون الصحيحة. تقرير التكلفة التاريخية العشرية غير مفعّل، وتكلفة البضاعة المرتجعة هنا ليست لقطة تاريخية."
           : `المبيعات التاريخية بلا لقطة تكلفة: ${overview.unvalued_sales_count} فاتورة بإجمالي ${money(overview.unvalued_sales_subtotal ?? 0)}. الربح الظاهر يستخدم لقطة التكلفة ويستبعد الضريبة المحصلة.`}
       </div>
@@ -79,7 +86,7 @@ export function AnalyticsPage() {
           </ResponsiveContainer>
         </section>
         <section className="panel">
-          <h2>أكثر 5 منتجات مبيعاً بعد الاسترجاع</h2>
+          <h2>أكثر 5 منتجات مبيعاً بوحدة الأساس</h2>
           <ResponsiveContainer width="100%" height={280}>
             <BarChart data={top} layout="vertical"><CartesianGrid strokeDasharray="3 3" /><XAxis type="number" /><YAxis type="category" dataKey="label" width={120} /><Tooltip /><Bar dataKey="value" fill="#16a34a" /></BarChart>
           </ResponsiveContainer>

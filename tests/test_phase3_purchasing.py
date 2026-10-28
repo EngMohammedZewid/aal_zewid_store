@@ -213,6 +213,14 @@ class ReceiptTests(unittest.TestCase):
             self.assertTrue(verified[0], verified[1])
             frozen = freeze_legacy_stock(self.db_path, "tester")
             self.assertTrue(frozen[0], frozen[1])
+        from core.phase5_operations import block_legacy_products_without_base_unit
+
+        blocked = block_legacy_products_without_base_unit(
+            self.db_path,
+            "منتجات العينة بلا وحدة أساسية مستبعدة من اختبار الاستلام",
+            "tester",
+        )
+        self.assertTrue(blocked[0], blocked[1])
         activated = activate_decimal_cutover(self.db_path, "tester")
         self.assertTrue(activated[0], activated[1])
         return activated

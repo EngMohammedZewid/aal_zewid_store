@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { Modal } from "../components/Modal";
 import { money, UNIT_OPTIONS, unitLabel } from "../constants";
-import { BASE_UNIT_PRESETS, FRACTIONAL_POSTING_ENABLED, conversionFactorError } from "../decimalPolicy";
+import { BASE_UNIT_PRESETS, conversionFactorError } from "../decimalPolicy";
 
 type Product = {
   id: number;
@@ -16,7 +16,12 @@ type Product = {
   selling_price: number;
   stock_quantity: number;
   reorder_level: number;
+  inventory_authority?: string;
+  on_hand_label?: string;
+  on_hand_cost?: string | number | null;
+  cutover_state?: string | null;
 };
+type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
 type Category = { id: number; name: string; description: string | null };
 type Supplier = { id: number; name: string };
 type UnitRow = {
@@ -64,6 +69,8 @@ export function InventoryPage() {
   const [productFormKey, setProductFormKey] = useState(0);
   const [baseUnitName, setBaseUnitName] = useState("Piece");
   const [unitConfig, setUnitConfig] = useState<UnitConfiguration | null>(null);
+  const [mode, setMode] = useState<OperationMode | null>(null);
+  const [adjustReason, setAdjustReason] = useState("");
 
   async function load() {
     const params = new URLSearchParams();
@@ -77,6 +84,7 @@ export function InventoryPage() {
     setProducts(nextProducts);
     setCategories(nextCategories);
     setSuppliers(nextSuppliers);
+    api<OperationMode>("/api/operations/mode").then(setMode).catch(() => setMode(null));
   }
 
   useEffect(() => { load(); }, [lowOnly]);
@@ -133,6 +141,7 @@ export function InventoryPage() {
       selling_price: Number(form.get("selling_price") || 0),
       stock_quantity: Number(form.get("stock_quantity") || 0),
       reorder_level: Number(form.get("reorder_level") || 0),
+      base_unit_name: editing === "new" && mode && !mode.legacy_stock_writes ? baseUnitName : undefined,
     };
     try {
       if (editing === "new") {
@@ -196,8 +205,27 @@ export function InventoryPage() {
   async function applyStock() {
     if (!selected) return;
     try {
-      await api(`/api/products/${selected.id}/stock`, { method: "POST", body: JSON.stringify({ new_quantity: Number(stockQty) }) });
+      if (mode?.decimal_posting) {
+        if (!/^\d+(\.\d{1,4})?$/.test(stockQty.trim())) {
+          setError("كمية التسوية غير صالحة.");
+          return;
+        }
+        if (!adjustReason.trim()) {
+          setError("سبب التسوية مطلوب.");
+          return;
+        }
+        await api(`/api/products/${selected.id}/decimal-adjustment`, {
+          method: "POST",
+          body: JSON.stringify({ new_quantity: stockQty.trim(), reason: adjustReason.trim(), posting_key: crypto.randomUUID() }),
+        });
+      } else if (mode?.legacy_stock_writes) {
+        await api(`/api/products/${selected.id}/stock`, { method: "POST", body: JSON.stringify({ new_quantity: Number(stockQty) }) });
+      } else {
+        setError(mode?.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. التسوية متاحة بعد اعتماد الرصيد العشري." : "تسوية المخزون غير متاحة في هذا الوضع.");
+        return;
+      }
       setStockOpen(false);
+      setAdjustReason("");
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "تعذر تعديل المخزون");
@@ -258,9 +286,9 @@ export function InventoryPage() {
             </thead>
             <tbody>
               {visible.map((product) => (
-                <tr key={product.id} className={`${product.stock_quantity <= product.reorder_level ? "low-stock" : ""} ${selected?.id === product.id ? "selected" : ""} clickable`} onClick={() => setSelected(product)}>
+                <tr key={product.id} className={`${product.inventory_authority === "decimal" ? "" : product.stock_quantity <= product.reorder_level ? "low-stock" : ""} ${selected?.id === product.id ? "selected" : ""} clickable`} onClick={() => setSelected(product)}>
                   <td>{product.id}</td><td>{product.sku}</td><td>{product.name}</td><td>{product.category_name || "—"}</td><td>{product.supplier_name || "—"}</td>
-                  <td>{money(product.cost_price)}</td><td>{money(product.selling_price)}</td><td>{product.stock_quantity}</td><td>{product.reorder_level}</td>
+                  <td>{product.inventory_authority === "decimal" ? (product.on_hand_cost ?? "غير مهيأ") : money(product.cost_price)}</td><td>{money(product.selling_price)}</td><td>{product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td><td>{product.reorder_level}</td>
                 </tr>
               ))}
             </tbody>
@@ -268,7 +296,7 @@ export function InventoryPage() {
         </div>
         <div className="actions" style={{ marginTop: 12 }}>
           <button className="btn btn-muted" disabled={!selected} onClick={() => selected && openEditor(selected)}>تعديل المحدد</button>
-          <button className="btn btn-muted" disabled={!selected} onClick={() => { if (!selected) return; setStockQty(String(selected.stock_quantity)); setStockOpen(true); }}>تعديل المخزون</button>
+          <button className="btn btn-muted" disabled={!selected || (!mode?.legacy_stock_writes && !mode?.decimal_posting)} onClick={() => { if (!selected) return; setStockQty(mode?.decimal_posting ? "" : String(selected.stock_quantity)); setStockOpen(true); }}>تعديل المخزون</button>
           <button className="btn btn-danger" disabled={!selected} onClick={removeProduct}>حذف المحدد</button>
         </div>
       </section>
@@ -292,23 +320,23 @@ export function InventoryPage() {
                 {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
               </select>
             </label>
-            <label>سعر التكلفة<input name="cost_price" type="number" step="0.01" defaultValue={draft ? draft.cost_price : ""} required /></label>
+            <label>سعر التكلفة<input name="cost_price" type="number" step="0.01" defaultValue={draft ? draft.cost_price : ""} required readOnly={Boolean(mode && !mode.legacy_stock_writes && draft)} /></label>
             <label>سعر البيع<input name="selling_price" type="number" step="0.01" defaultValue={draft ? draft.selling_price : ""} required /></label>
-            <label>الكمية<input name="stock_quantity" type="number" defaultValue={draft ? draft.stock_quantity : ""} required /></label>
+            <label>الكمية<input name="stock_quantity" type="number" defaultValue={draft ? draft.stock_quantity : 0} required readOnly={Boolean(mode && !mode.legacy_stock_writes)} /></label>
             <label>حد التنبيه<input name="reorder_level" type="number" defaultValue={draft ? draft.reorder_level : ""} required /></label>
             <h3>وحدات البيع</h3>
-            <p className="note">{FRACTIONAL_POSTING_ENABLED
-              ? "البيع الكسري مفعّل."
-              : "معامل التحويل العشري إعداد فقط. البيع والشراء والمخزون الحالي ما زالوا على الكمية الصحيحة، ولن يُستخدم الرصيد العشري قبل التحويل المنسق."}</p>
-            {draft && (
+            <p className="note">{mode?.inventory_authority === "decimal"
+              ? "الرصيد الظاهر هو الكمية العشرية ومتوسط التكلفة. تعديل الكمية يتم من تسوية المخزون، لا من حقل الكمية في بطاقة المنتج."
+              : "المخزون الحالي كمية صحيحة. الرصيد العشري لا يُعتمد إلا بعد التحويل."}</p>
+            {(draft || (mode && !mode.legacy_stock_writes)) && (
               <div className="toolbar">
                 <label>الوحدة الأساسية
                   <select value={baseUnitName} onChange={(event) => setBaseUnitName(event.target.value)}>
                     {BASE_UNIT_PRESETS.map((name) => <option key={name} value={name}>{unitLabel(name)}</option>)}
                   </select>
                 </label>
-                <button type="button" className="btn btn-muted" onClick={saveBaseUnit}>حفظ الوحدة الأساسية</button>
-                <span>{unitConfig?.base_unit_name ? `الحالية: ${unitLabel(unitConfig.base_unit_name)}` : "لم يتم تعيين وحدة أساسية"}</span>
+                {draft && <button type="button" className="btn btn-muted" onClick={saveBaseUnit}>حفظ الوحدة الأساسية</button>}
+                <span>{unitConfig?.base_unit_name ? `الحالية: ${unitLabel(unitConfig.base_unit_name)}` : "تُحفظ مع المنتج الجديد"}</span>
               </div>
             )}
             {units.map((unit, index) => (
@@ -332,8 +360,9 @@ export function InventoryPage() {
 
       {stockOpen && selected && (
         <Modal title="تعديل المخزون" onClose={() => setStockOpen(false)}>
-          <p>{selected.name} — الحالي: {selected.stock_quantity}</p>
-          <input type="number" value={stockQty} onChange={(event) => setStockQty(event.target.value)} />
+          <p>{selected.name} — الحالي: {selected.inventory_authority === "decimal" ? selected.on_hand_label : selected.stock_quantity}</p>
+          <input type={mode?.decimal_posting ? "text" : "number"} inputMode={mode?.decimal_posting ? "decimal" : undefined} value={stockQty} onChange={(event) => setStockQty(event.target.value)} />
+          {mode?.decimal_posting && <input placeholder="سبب التسوية" value={adjustReason} onChange={(event) => setAdjustReason(event.target.value)} />}
           <div className="actions" style={{ marginTop: 12 }}><button className="btn btn-primary" onClick={applyStock}>تطبيق</button></div>
         </Modal>
       )}

@@ -19,6 +19,7 @@ class ProductIn(BaseModel):
     stock_quantity: int
     reorder_level: int = 5
     supplier_id: Optional[int] = None
+    base_unit_name: Optional[str] = None
 
 
 class UnitIn(BaseModel):
@@ -234,11 +235,42 @@ class DecimalCustomerReturnLineIn(BaseModel):
         return _require_decimal_text(value)
 
 
+class DecimalCustomerReturnPreviewIn(BaseModel):
+    original_sale_id: int
+    items: List[DecimalCustomerReturnLineIn]
+    refund_method: str = "نفس طريقة الدفع الأصلية"
+
+
 class DecimalCustomerReturnIn(BaseModel):
     original_sale_id: int
     items: List[DecimalCustomerReturnLineIn]
     posting_key: str
     refund_method: str = "نفس طريقة الدفع الأصلية"
+
+
+class DecimalCartPreviewIn(BaseModel):
+    items: List[DecimalSaleLineIn]
+    discount: str = "0.00"
+
+    @field_validator("discount", mode="before")
+    @classmethod
+    def require_discount_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalAdjustmentIn(BaseModel):
+    new_quantity: str
+    reason: str
+    posting_key: str
+
+    @field_validator("new_quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class PostingKeyIn(BaseModel):
+    posting_key: str
 
 
 class DecimalPurchaseReturnIn(BaseModel):

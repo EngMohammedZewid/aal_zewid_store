@@ -99,8 +99,9 @@ class DashboardView(tk.Frame):
         self.metric_labels["net_sales"].config(text=f"{summary['net_sales_today']:,.2f}")
         self.metric_labels["returns_today"].config(text=f"{summary['returns_today']:,.2f}")
         self.metric_labels["expenses_today"].config(text=f"{summary['expenses_today']:,.2f}")
-        self.metric_labels["low_stock"].config(text=f"{summary['low_stock']:,}", fg="#dc2626" if summary["low_stock"] > 0 else "#16a34a")
-        self.metric_labels["inventory_value"].config(text=f"{summary['inventory_value']:,.2f}")
+        low_stock = summary["low_stock"]
+        self.metric_labels["low_stock"].config(text="مجمّد" if low_stock is None else f"{low_stock:,}", fg="#dc2626" if low_stock else "#16a34a")
+        self.metric_labels["inventory_value"].config(text="مجمّد" if summary.get("inventory_available") is False else f"{summary['inventory_value']:,.2f}")
 
         for item in self.sales_tree.get_children():
             self.sales_tree.delete(item)
@@ -249,10 +250,10 @@ class DashboardView(tk.Frame):
         summary = get_dashboard_summary()
         self.lbl_sales_today.config(text=f"{summary['sales_today']:,.2f}")
         self.lbl_total_prods.config(text=f"{summary['total_products']:,}")
-        self.lbl_inv_val.config(text=f"{summary['inventory_value']:,.2f}")
-        
+        self.lbl_inv_val.config(text="مجمّد" if summary.get("inventory_available") is False else f"{summary['inventory_value']:,.2f}")
+
         low_count = summary['low_stock']
-        self.lbl_low_stock.config(text=f"{low_count:,}", fg="#dc2626" if low_count > 0 else "#16a34a")
+        self.lbl_low_stock.config(text="مجمّد" if low_count is None else f"{low_count:,}", fg="#dc2626" if low_count else "#16a34a")
 
         for item in self.sales_tree.get_children():
             self.sales_tree.delete(item)

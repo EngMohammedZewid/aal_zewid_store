@@ -531,6 +531,129 @@ def post_fractional_sale(lines, discount, payment_method, posting_key, db_path, 
         connection.close()
 
 
+def preview_customer_return(original_sale_id, lines, db_path, refund_method="نفس طريقة الدفع الأصلية"):
+    """Quote a decimal customer return without posting stock or a refund document."""
+    refused = _refuse_posting(db_path)
+    if refused is not None:
+        return refused
+    if not lines:
+        return False, "أضف صنفاً واحداً على الأقل لمرتجع العميل."
+    from core.db import get_connection
+
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        blocked = _decimal_state_block(cursor)
+        if blocked is not None:
+            connection.rollback()
+            return False, blocked
+        sale, prepared, quote_error = _customer_return_quote(cursor, original_sale_id, lines)
+        connection.rollback()
+        if quote_error is not None:
+            return False, quote_error
+        returned_subtotal = sum((quoted["subtotal"] for quoted in prepared), Decimal("0"))
+        returned_discount = sum((quoted["discount"] for quoted in prepared), Decimal("0"))
+        returned_tax = sum((quoted["tax"] for quoted in prepared), Decimal("0"))
+        total = quantize_currency(returned_subtotal + returned_tax - returned_discount)
+        return True, {
+            "original_sale_id": int(original_sale_id),
+            "refund_method": _clean_text(refund_method) or sale["payment_method"],
+            "subtotal_decimal": decimal_to_text(returned_subtotal),
+            "discount_decimal": decimal_to_text(returned_discount),
+            "tax_decimal": decimal_to_text(returned_tax),
+            "total_decimal": decimal_to_text(total),
+            "lines": [
+                {
+                    "original_sale_item_id": quoted["original"]["id"],
+                    "quantity_decimal": decimal_to_text(quoted["quantity"]),
+                    "remaining_quantity_decimal": decimal_to_text(quoted["remaining_after"]),
+                    "base_quantity_decimal": decimal_to_text(quoted["base_quantity"]),
+                    "subtotal_decimal": decimal_to_text(quoted["subtotal"]),
+                    "discount_decimal": decimal_to_text(quoted["discount"]),
+                    "tax_decimal": decimal_to_text(quoted["tax"]),
+                    "line_total_decimal": decimal_to_text(quoted["line_total"]),
+                    "cogs_amount": decimal_to_text(quoted["cogs_amount"]),
+                }
+                for quoted in prepared
+            ],
+        }
+    except Exception:
+        connection.rollback()
+        return False, "حدث خطأ، لم يتم حفظ أي تغييرات."
+    finally:
+        connection.close()
+
+
+def _customer_return_quote(cursor, original_sale_id, lines):
+    cursor.execute(
+        "SELECT id, discount_decimal, tax_amount_decimal, posting_key, payment_method FROM sales WHERE id=?",
+        (original_sale_id,),
+    )
+    sale = cursor.fetchone()
+    if sale is None or not sale["posting_key"] or sale["discount_decimal"] is None or sale["tax_amount_decimal"] is None:
+        return None, None, "فاتورة البيع الكسري غير موجودة."
+    cursor.execute(
+        """
+        SELECT id, product_id, quantity_decimal, conversion_factor_decimal, base_quantity_decimal,
+               unit_price_decimal, base_unit_cost, cogs_amount, discount_amount_decimal, tax_amount_decimal
+        FROM phase4_sale_lines
+        WHERE sale_id=?
+        ORDER BY id
+        """,
+        (original_sale_id,),
+    )
+    original_lines = cursor.fetchall()
+    if not original_lines or any(row["cogs_amount"] is None for row in original_lines):
+        return None, None, "فاتورة البيع لا تحتوي على لقطة تكلفة تاريخية."
+    original_map = {row["id"]: row for row in original_lines}
+    prepared = []
+    seen = set()
+    for line in lines:
+        item_id = _request_line_id(line)
+        if item_id in seen:
+            return None, None, "لا يمكن تكرار نفس الصنف في مرتجع العميل."
+        seen.add(item_id)
+        if item_id not in original_map:
+            return None, None, "الصنف غير موجود في الفاتورة الأصلية."
+        original = original_map[item_id]
+        try:
+            quantity_value = accept_quantity(line["quantity"])
+        except DecimalInputError:
+            return None, None, "كمية المرتجع غير صالحة."
+        if quantity_value <= 0:
+            return None, None, "كمية المرتجع يجب أن تكون أكبر من صفر."
+        sold_quantity = parse_money(original["quantity_decimal"])
+        returned_quantity = _returned_quantity(cursor, item_id)
+        remaining = sold_quantity - returned_quantity
+        if quantity_value > remaining:
+            return None, None, "كمية المرتجع أكبر من الكمية المتبقية."
+        factor = parse_money(original["conversion_factor_decimal"])
+        base_quantity = quantity_value * factor
+        original_cost = parse_money(original["base_unit_cost"])
+        ratio = quantity_value / sold_quantity
+        exhausts = quantity_value == remaining
+        discount_share = remaining_currency_share(original["discount_amount_decimal"], _returned_amount(cursor, item_id, "discount_amount_decimal"), ratio, exhausts)
+        tax_share = remaining_currency_share(original["tax_amount_decimal"], _returned_amount(cursor, item_id, "tax_amount_decimal"), ratio, exhausts)
+        subtotal = quantity_value * parse_money(original["unit_price_decimal"])
+        prepared.append(
+            {
+                "original": original,
+                "quantity": quantity_value,
+                "remaining_after": remaining - quantity_value,
+                "factor": factor,
+                "base_quantity": base_quantity,
+                "original_cost": original_cost,
+                "cogs_amount": base_quantity * original_cost,
+                "subtotal": subtotal,
+                "discount": discount_share,
+                "tax": tax_share,
+                "line_total": quantize_currency(subtotal + tax_share - discount_share),
+            }
+        )
+    return sale, prepared, None
+
+
 def post_customer_return(original_sale_id, lines, posting_key, db_path, refund_method="نفس طريقة الدفع الأصلية", reason=None, session_id=None):
     """Restore returned base quantity and reverse the original COGS snapshot."""
     refused = _refuse_posting(db_path)
@@ -576,77 +699,10 @@ def post_customer_return(original_sale_id, lines, posting_key, db_path, refund_m
         if replay is not None:
             connection.rollback()
             return replay
-        cursor.execute(
-            "SELECT id, discount_decimal, tax_amount_decimal, posting_key, payment_method FROM sales WHERE id=?",
-            (original_sale_id,),
-        )
-        sale = cursor.fetchone()
-        if sale is None or not sale["posting_key"] or sale["discount_decimal"] is None or sale["tax_amount_decimal"] is None:
+        sale, prepared, quote_error = _customer_return_quote(cursor, original_sale_id, lines)
+        if quote_error is not None:
             connection.rollback()
-            return False, "فاتورة البيع الكسري غير موجودة."
-        cursor.execute(
-            """
-            SELECT id, product_id, quantity_decimal, conversion_factor_decimal, base_quantity_decimal,
-                   unit_price_decimal, base_unit_cost, cogs_amount, discount_amount_decimal, tax_amount_decimal
-            FROM phase4_sale_lines
-            WHERE sale_id=?
-            ORDER BY id
-            """,
-            (original_sale_id,),
-        )
-        original_lines = cursor.fetchall()
-        if not original_lines or any(row["cogs_amount"] is None for row in original_lines):
-            connection.rollback()
-            return False, "فاتورة البيع لا تحتوي على لقطة تكلفة تاريخية."
-        original_map = {row["id"]: row for row in original_lines}
-        prepared = []
-        seen = set()
-        for line in lines:
-            item_id = _request_line_id(line)
-            if item_id in seen:
-                connection.rollback()
-                return False, "لا يمكن تكرار نفس الصنف في مرتجع العميل."
-            seen.add(item_id)
-            if item_id not in original_map:
-                connection.rollback()
-                return False, "الصنف غير موجود في الفاتورة الأصلية."
-            original = original_map[item_id]
-            try:
-                quantity_value = accept_quantity(line["quantity"])
-            except DecimalInputError:
-                connection.rollback()
-                return False, "كمية المرتجع غير صالحة."
-            if quantity_value <= 0:
-                connection.rollback()
-                return False, "كمية المرتجع يجب أن تكون أكبر من صفر."
-            sold_quantity = parse_money(original["quantity_decimal"])
-            returned_quantity = _returned_quantity(cursor, item_id)
-            remaining = sold_quantity - returned_quantity
-            if quantity_value > remaining:
-                connection.rollback()
-                return False, "كمية المرتجع أكبر من الكمية المتبقية."
-            factor = parse_money(original["conversion_factor_decimal"])
-            base_quantity = quantity_value * factor
-            original_cost = parse_money(original["base_unit_cost"])
-            ratio = quantity_value / sold_quantity
-            exhausts = quantity_value == remaining
-            discount_share = remaining_currency_share(original["discount_amount_decimal"], _returned_amount(cursor, item_id, "discount_amount_decimal"), ratio, exhausts)
-            tax_share = remaining_currency_share(original["tax_amount_decimal"], _returned_amount(cursor, item_id, "tax_amount_decimal"), ratio, exhausts)
-            subtotal = quantity_value * parse_money(original["unit_price_decimal"])
-            prepared.append(
-                {
-                    "original": original,
-                    "quantity": quantity_value,
-                    "factor": factor,
-                    "base_quantity": base_quantity,
-                    "original_cost": original_cost,
-                    "cogs_amount": base_quantity * original_cost,
-                    "subtotal": subtotal,
-                    "discount": discount_share,
-                    "tax": tax_share,
-                    "line_total": quantize_currency(subtotal + tax_share - discount_share),
-                }
-            )
+            return False, quote_error
         response_lines = []
         for quoted in prepared:
             product, error = _load_sellable_product(cursor, quoted["original"]["product_id"])
@@ -1007,6 +1063,16 @@ def _prepare_sale_line(cursor, line):
     return quoted, None
 
 
+def _product_origin(cursor, product_id):
+    if not _column_exists(cursor, "products", "inventory_origin"):
+        return "LEGACY"
+    cursor.execute("SELECT inventory_origin FROM products WHERE id=?", (product_id,))
+    row = cursor.fetchone()
+    if row is None or row["inventory_origin"] in (None, ""):
+        return "LEGACY"
+    return row["inventory_origin"]
+
+
 def _load_sellable_product(cursor, product_id):
     cursor.execute(
         """
@@ -1021,12 +1087,20 @@ def _load_sellable_product(cursor, product_id):
         return None, "المنتج غير موجود."
     if product["base_unit_id"] is None:
         return None, "الوحدة الأساسية المعتمدة مطلوبة قبل البيع الكسري."
-    cursor.execute(
-        "SELECT 1 FROM opening_balances WHERE product_id=? AND base_unit_id=? LIMIT 1",
-        (product_id, product["base_unit_id"]),
-    )
-    if cursor.fetchone() is None:
-        return None, "يلزم رصيد افتتاحي متحقق قبل البيع الكسري."
+    origin = _product_origin(cursor, product_id)
+    if origin == "BLOCKED":
+        return None, "هذا المنتج مستبعد من البيع."
+    if origin != "POST_CUTOVER":
+        cursor.execute(
+            """
+            SELECT 1 FROM opening_balances
+            WHERE product_id=? AND base_unit_id=? AND preparation_status='POSTED'
+            LIMIT 1
+            """,
+            (product_id, product["base_unit_id"]),
+        )
+        if cursor.fetchone() is None:
+            return None, "يلزم رصيد افتتاحي متحقق قبل البيع الكسري."
     if product["stock_quantity_decimal"] is None or product["average_cost"] is None:
         return None, "لا يتم استخدام الرصيد القديم عندما لا يوجد مخزون عشري متحقق."
     quantity = parse_money(product["stock_quantity_decimal"])
@@ -1348,6 +1422,11 @@ def unified_financial_overview(db_path):
         tax_collected = quantize_currency(valued_tax - returned_tax)
         operating = quantize_currency(profit - expenses_total)
         margin = quantize_currency((profit / net_revenue * Decimal("100")) if net_revenue > 0 else Decimal("0"))
+        cursor.execute("SELECT variance_amount FROM purchase_returns WHERE variance_amount IS NOT NULL")
+        variance = sum((parse_money(row["variance_amount"]) for row in cursor.fetchall()), Decimal("0"))
+        from core.phase5_operations import _decimal_inventory_totals
+
+        inventory_value, _low_stock, unvalued_products = _decimal_inventory_totals(cursor)
         return {
             "gross_sales": round_amount(pre_tax),
             "returns_total": round_amount(returned_revenue),
@@ -1364,6 +1443,9 @@ def unified_financial_overview(db_path):
             "legacy_returns_total": round_amount(legacy_returns),
             "tax_collected": round_amount(tax_collected),
             "valuation": "snapshot",
+            "purchase_return_variance": round_amount(variance),
+            "inventory_value": inventory_value,
+            "unvalued_stock_products": unvalued_products,
         }
     finally:
         connection.close()

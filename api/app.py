@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.deps import get_db_path
-from api.routers import analytics, auth, catalog, customers, dashboard, pos, suppliers, users
+from api.routers import analytics, auth, catalog, customers, dashboard, operations, pos, suppliers, users
 from core.auth import seed_default_users
 from core.db import init_db
 
@@ -30,6 +30,7 @@ def create_app():
     app.include_router(catalog.router)
     app.include_router(customers.router)
     app.include_router(suppliers.router)
+    app.include_router(operations.router)
     app.include_router(pos.router)
     app.include_router(analytics.router)
     app.include_router(users.router)

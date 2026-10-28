@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-from core.db import get_all_products, get_low_stock_products, get_all_categories, get_all_suppliers, add_product, update_product, delete_product, adjust_stock, add_category, get_product_units, ensure_product_unit
+from core.db import DEFAULT_DB_PATH, get_all_products, get_low_stock_products, get_all_categories, get_all_suppliers, add_product, update_product, delete_product, adjust_stock, add_category, get_product_units, ensure_product_unit
 
 UNIT_DISPLAY_NAMES = {
     "Piece": "قطعة",
@@ -148,9 +148,19 @@ class InventoryView(tk.Frame):
         for p in products:
             cost_str = f"{p['cost_price']:,.2f}"
             price_str = f"{p['selling_price']:,.2f}"
-            stock = p['stock_quantity']
+            stock = p.get('on_hand_label', p['stock_quantity'])
+            if p.get('inventory_authority') == 'decimal' and p.get('on_hand_cost') not in (None, ''):
+                cost_str = str(p['on_hand_cost'])
             
-            tag = "low_stock" if stock <= p['reorder_level'] else "normal"
+            if p.get("inventory_authority") == "decimal":
+                quantity = p.get("on_hand_quantity")
+                try:
+                    low = quantity not in (None, "") and float(quantity) <= p["reorder_level"]
+                except (TypeError, ValueError):
+                    low = False
+            else:
+                low = p["stock_quantity"] <= p["reorder_level"]
+            tag = "low_stock" if low else "normal"
 
             self.tree.insert("", "end", values=(
                 p['reorder_level'], stock, price_str, cost_str, p['supplier_name'] or "N/A",
@@ -311,6 +321,12 @@ class InventoryView(tk.Frame):
         tk.Button(row_actions, text="+ إضافة وحدة", font=("Helvetica", 11, "bold"), bg="#e2e8f0", fg="#0f172a", bd=0, padx=12, pady=6, cursor="hand2", command=add_new_unit_row).pack(side="right")
 
         def save_product():
+            from core.phase5_operations import operational_status
+
+            status = operational_status()
+            if not status["legacy_stock_writes"] and not prod_obj:
+                entries["stock_quantity"].delete(0, "end")
+                entries["stock_quantity"].insert(0, "0")
             try:
                 sku = entries['sku'].get().strip()
                 name = entries['name'].get().strip()
@@ -335,7 +351,10 @@ class InventoryView(tk.Frame):
                     success, msg = update_product(prod_obj['id'], sku, name, cat_id, cost, price, stock, reorder, sup_id)
                     product_id = prod_obj['id']
                 else:
-                    success, msg = add_product(sku, name, cat_id, cost, price, stock, reorder, sup_id)
+                    base_unit_name = None
+                    if not status["legacy_stock_writes"] and unit_rows:
+                        base_unit_name = get_internal_unit_name(unit_rows[0]["unit"].get().strip())
+                    success, msg = add_product(sku, name, cat_id, cost, price, stock, reorder, sup_id, base_unit_name=base_unit_name)
                     if success:
                         products = get_all_products()
                         product_obj = next((p for p in products if p['sku'] == sku), None)
@@ -430,22 +449,36 @@ class InventoryView(tk.Frame):
         ent_stock.insert(0, str(curr_stock))
         ent_stock.pack(side="right", padx=5)
 
-        def save_adj():
-            try:
-                new_qty = int(ent_stock.get())
-                if new_qty < 0: raise ValueError
-            except ValueError:
-                messagebox.showerror("كمية غير صحيحة", "يرجى إدخال رقم صحيح غير سالب لكمية المخزون.")
-                return
+        tk.Label(modal, text="سبب التسوية العشرية:", font=("Helvetica", 11), bg="white").pack(pady=(12, 0))
+        ent_reason = tk.Entry(modal, font=("Helvetica", 12), justify="right")
+        ent_reason.pack(fill="x")
 
-            s, m = adjust_stock(prod_id, new_qty)
+        def save_adj():
+            from core.phase5_operations import operational_status, post_stock_adjustment
+            import uuid
+
+            status = operational_status()
+            if status["decimal_posting"]:
+                s, m = post_stock_adjustment(prod_id, ent_stock.get().strip(), ent_reason.get(), uuid.uuid4().hex, DEFAULT_DB_PATH)
+            elif status["legacy_stock_writes"]:
+                try:
+                    new_qty = int(ent_stock.get())
+                    if new_qty < 0:
+                        raise ValueError
+                except ValueError:
+                    messagebox.showerror("كمية غير صحيحة", "يرجى إدخال رقم صحيح غير سالب لكمية المخزون.")
+                    return
+                s, m = adjust_stock(prod_id, new_qty)
+            else:
+                messagebox.showerror("المخزون متوقف", "لا يمكن تعديل المخزون في وضع التحويل الحالي.")
+                return
             if s:
-                messagebox.showinfo("نجاح", m)
+                messagebox.showinfo("نجاح", m if isinstance(m, str) else "تم حفظ التسوية.")
                 self.refresh_data()
                 self.controller.refresh_all_views()
                 modal.destroy()
             else:
-                messagebox.showerror("خطأ", m)
+                messagebox.showerror("خطأ", m if isinstance(m, str) else "تعذر حفظ التسوية.")
 
         btn_save = tk.Button(modal, text="💾 اعتماد التعديل", font=("Helvetica", 12, "bold"), bg="#16a34a", fg="white",
                              pady=10, bd=0, cursor="hand2", command=save_adj)

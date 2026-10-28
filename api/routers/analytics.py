@@ -1,6 +1,7 @@
 import csv
 import io
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import Response
@@ -33,11 +34,13 @@ def decimal_overview(user=Depends(require_manager)):
 
 @router.get("/charts")
 def charts(user=Depends(require_manager)):
+    from core.phase5_operations import sales_amount_basis
+
     days, revenues = get_sales_chart_data(db_path=get_db_path())
     names, quantities = get_top_selling_products_data(db_path=get_db_path())
     return {
-        "daily_sales": {"labels": days, "values": revenues},
-        "top_products": {"labels": names, "values": quantities},
+        "daily_sales": {"labels": days, "values": revenues, "amount_basis": sales_amount_basis(get_db_path())},
+        "top_products": {"labels": names, "values": quantities, "quantity_basis": "base_unit"},
     }
 
 
@@ -69,7 +72,7 @@ def export_csv(user=Depends(require_manager)):
                 row["session_id"] or "",
                 row["transaction_date"],
                 row["subject_name"],
-                f"{row['amount']:.2f}",
+                f"{Decimal(str(row['amount'] or 0)).quantize(Decimal('0.01')):.2f}",
                 row["payment_method"],
                 row["category"] or "",
                 row["notes"] or "",

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.deps import get_current_user, get_db_path, unwrap, unwrap_posting
-from api.schemas import CloseSessionIn, DecimalCustomerReturnIn, DecimalSaleIn, DecimalSalePreviewIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
+from api.schemas import CloseSessionIn, DecimalCartPreviewIn, DecimalCustomerReturnIn, DecimalCustomerReturnPreviewIn, DecimalSaleIn, DecimalSalePreviewIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
 from core.db import (
     add_expense,
     calculate_session_summary,
@@ -215,6 +215,23 @@ def return_detail(return_id: int, user=Depends(get_current_user)):
     return details
 
 
+@router.post("/decimal-sales/cart-preview")
+def preview_decimal_cart(body: DecimalCartPreviewIn, user=Depends(get_current_user)):
+    from core.phase5_operations import preview_decimal_cart as quote_cart
+
+    lines = [
+        {
+            "product_id": item.product_id,
+            "product_unit_id": item.product_unit_id,
+            "quantity": item.quantity,
+            "conversion_factor": item.conversion_factor,
+            "unit_price": item.unit_price,
+        }
+        for item in body.items
+    ]
+    return unwrap(quote_cart(lines, body.discount, get_db_path()))
+
+
 @router.post("/decimal-sales/preview")
 def preview_decimal_sale(body: DecimalSalePreviewIn, user=Depends(get_current_user)):
     """Quote one decimal line. This route does not open the store database or post a sale."""
@@ -262,6 +279,14 @@ def commit_decimal_sale(body: DecimalSaleIn, user=Depends(get_current_user)):
             session_id=session["id"],
         )
     )
+
+
+@router.post("/decimal-returns/preview")
+def preview_decimal_return(body: DecimalCustomerReturnPreviewIn, user=Depends(get_current_user)):
+    from core.phase4_sales import preview_customer_return
+
+    lines = [{"original_sale_item_id": item.original_sale_item_id, "quantity": item.quantity} for item in body.items]
+    return unwrap(preview_customer_return(body.original_sale_id, lines, get_db_path(), refund_method=body.refund_method))
 
 
 @router.post("/decimal-returns")

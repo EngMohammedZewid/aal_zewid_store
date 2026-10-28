@@ -236,7 +236,6 @@ def activate_decimal_cutover(db_path, activated_by):
     if not actor:
         return False, "اسم منفذ الاعتماد مطلوب."
     from core.db import get_connection, _now_str
-    from core.phase3_purchasing import PHASE3_CUTOVER_ID
 
     connection = get_connection(db_path)
     try:
@@ -252,10 +251,21 @@ def activate_decimal_cutover(db_path, activated_by):
         if state != CUTOVER_FROZEN:
             connection.rollback()
             return False, "اعتماد الرصيد العشري يبدأ من حالة التجميد فقط."
-        missing = _products_missing_posted_opening(cursor, PHASE3_CUTOVER_ID)
+        from core.phase5_operations import activation_blockers
+
+        missing = activation_blockers(cursor)
         if missing:
             connection.rollback()
-            return False, {"missing_product_ids": missing, "detail": "منتجات بلا رصيد افتتاحي مرحّل."}
+            return False, {
+                "missing_product_ids": [item["product_id"] for item in missing],
+                "blocked_products": missing,
+                "detail": "منتجات غير مكتملة التحويل.",
+            }
+        from core.phase4_sales import decimal_cutover_enabled
+
+        if not decimal_cutover_enabled():
+            connection.rollback()
+            return False, "لا يمكن الاعتماد بينما مؤشرات التشغيل لا تسمح بالترحيل العشري. لن يُترك المتجر بلا كاتب مخزون."
         cursor.execute(
             "UPDATE cutover_control SET state=?, state_changed_at=?, state_changed_by=? WHERE id=1 AND state=?",
             (DECIMAL_ACTIVE, _now_str(), actor, CUTOVER_FROZEN),

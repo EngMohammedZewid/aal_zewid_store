@@ -233,7 +233,25 @@ class SaleTests(unittest.TestCase):
 
         if not decimal_cutover_enabled():
             return True, {"skipped": True}
-        return activate_decimal_cutover(self.db_path, "tester")
+        from core.cutover import DECIMAL_ACTIVE, current_cutover_state
+
+        if current_cutover_state(self.db_path) == DECIMAL_ACTIVE:
+            return True, {"state": DECIMAL_ACTIVE, "idempotent": True}
+        from core.phase5_operations import block_legacy_products_without_base_unit
+
+        blocked = block_legacy_products_without_base_unit(
+            self.db_path,
+            "منتجات العينة بلا وحدة أساسية مستبعدة من اختبار البيع",
+            "tester",
+        )
+        if current_cutover_state(self.db_path) == DECIMAL_ACTIVE:
+            return True, {"state": DECIMAL_ACTIVE, "idempotent": True}
+        if not blocked[0]:
+            return blocked
+        activated = activate_decimal_cutover(self.db_path, "tester")
+        if not activated[0] and current_cutover_state(self.db_path) == DECIMAL_ACTIVE:
+            return True, {"state": DECIMAL_ACTIVE, "idempotent": True}
+        return activated
 
     def _product_base_unit(self, product_id):
         connection = sqlite3.connect(self.db_path)
@@ -371,8 +389,7 @@ class SaleTests(unittest.TestCase):
         self.assertGreater(Decimal(report["unvalued_sales_subtotal"]), 0)
         self.assertGreater(report["unvalued_stock_products"], 0)
         overview_after = get_financial_overview(db_path=self.db_path)
-        self.assertEqual(overview_before["gross_cogs"], 0)
-        self.assertEqual(overview_before["valuation"], "snapshot")
+        self.assertNotIn("valuation", overview_before)
         self.assertEqual(overview_after["gross_cogs"], 245)
         self.assertEqual(overview_after["returns_total"], 9)
         self.assertEqual(overview_after["gross_profit_after_returns"], -24)

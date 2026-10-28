@@ -2,13 +2,14 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { Modal } from "../components/Modal";
 import { money } from "../constants";
-import { WEIGHTED_AVERAGE_COST_ENABLED, conversionFactorError, preferredPurchaseConversion, purchaseCostError, purchaseQuantityError } from "../decimalPolicy";
+import { conversionFactorError, preferredPurchaseConversion, purchaseCostError, purchaseQuantityError } from "../decimalPolicy";
 
 type Supplier = { id: number; name: string; contact_person: string | null; phone: string | null; email: string | null; address: string | null };
 type Product = { id: number; name: string; sku: string; cost_price: number };
 type ProductUnit = { id: number; unit_name: string; pieces_per_unit: number; conversion_factor_decimal?: string | null };
 type PO = { id: number; po_date: string; supplier_name: string; total_cost: number; status: string };
-type POItem = { product_name: string; sku: string; quantity: number; unit_cost: number; quantity_decimal?: string | null; conversion_factor_decimal?: string | null; base_quantity_decimal?: string | null; base_unit_cost?: string | null };
+type POItem = { id: number; product_name: string; sku: string; quantity: number; unit_cost: number; quantity_decimal?: string | null; conversion_factor_decimal?: string | null; base_quantity_decimal?: string | null; base_unit_cost?: string | null };
+type OperationMode = { decimal_posting: boolean; legacy_stock_writes: boolean; state: string | null };
 type Quote = {
   quantity_decimal: string;
   conversion_factor_decimal: string;
@@ -39,6 +40,8 @@ export function SuppliersPage() {
   const [preview, setPreview] = useState<Quote | null>(null);
   const [details, setDetails] = useState<{ po: PO; items: POItem[] } | null>(null);
   const [error, setError] = useState("");
+  const [mode, setMode] = useState<OperationMode | null>(null);
+  const [returnQty, setReturnQty] = useState<Record<number, string>>({});
 
   async function load() {
     const [nextSuppliers, nextOrders, nextProducts] = await Promise.all([
@@ -48,6 +51,7 @@ export function SuppliersPage() {
     ]);
     setSuppliers(nextSuppliers);
     setOrders(nextOrders);
+    api<OperationMode>("/api/operations/mode").then(setMode).catch(() => setMode(null));
     setProducts(nextProducts);
   }
 
@@ -166,10 +170,35 @@ export function SuppliersPage() {
 
   async function receive(po: PO) {
     try {
-      await api(`/api/purchase-orders/${po.id}/receive`, { method: "POST" });
+      if (mode?.decimal_posting) {
+        await api(`/api/purchase-orders/${po.id}/receive-decimal`, { method: "POST", body: JSON.stringify({ posting_key: crypto.randomUUID() }) });
+      } else if (mode?.legacy_stock_writes) {
+        await api(`/api/purchase-orders/${po.id}/receive`, { method: "POST" });
+      } else {
+        setError(mode?.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. الاستلام متوقف حتى اعتماد الرصيد العشري." : "استلام الكميات العشرية غير متاح في هذا الوضع.");
+        return;
+      }
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "تعذر الاستلام");
+    }
+  }
+
+  async function returnPurchase(item: POItem) {
+    const quantity = (returnQty[item.id] || "").trim();
+    if (!quantity) {
+      setError("أدخل كمية مرتجع الشراء.");
+      return;
+    }
+    try {
+      await api("/api/purchase-returns/decimal", {
+        method: "POST",
+        body: JSON.stringify({ purchase_order_item_id: item.id, quantity, posting_key: crypto.randomUUID() }),
+      });
+      setError("");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "تعذر مرتجع الشراء");
     }
   }
 
@@ -250,9 +279,9 @@ export function SuppliersPage() {
               <button className="btn btn-muted" type="button" onClick={previewLine}>معاينة</button>
               <button className="btn btn-muted" type="button" onClick={addDraft}>إضافة</button>
             </div>
-            <p className="note">{WEIGHTED_AVERAGE_COST_ENABLED
-              ? "ترحيل متوسط التكلفة مفعّل."
-              : "معاينة فقط. ترحيل متوسط التكلفة واستلام الكميات العشرية ومرتجع الشراء غير مفعّلة، وزر تسجيل الاستلام الحالي لا يرحّل هذه الأوامر."}</p>
+            <p className="note">{mode?.decimal_posting
+              ? "الاستلام يرحّل الكمية العشرية ومتوسط التكلفة بعد اعتماد الرصيد."
+              : "أمر الشراء العشري يُحفظ للمعاينة. ترحيل الاستلام يعمل فقط بعد اعتماد الرصيد العشري وتوافق مؤشرات التشغيل."}</p>
             {preview && (
               <p className="note">
                 الكمية الأساسية: {preview.base_quantity_decimal} — إجمالي التكلفة: {preview.line_total_decimal} — تكلفة الوحدة الأساسية: {preview.base_unit_cost}
@@ -267,8 +296,8 @@ export function SuppliersPage() {
       {details && (
         <Modal title={`أمر شراء #${details.po.id}`} onClose={() => setDetails(null)}>
           <table>
-            <thead><tr><th>المنتج</th><th>كمية الشراء</th><th>معامل التحويل</th><th>الكمية الأساسية</th><th>تكلفة وحدة الشراء</th><th>تكلفة الوحدة الأساسية</th></tr></thead>
-            <tbody>{details.items.map((item, index) => <tr key={index}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity_decimal ?? item.quantity}</td><td>{item.conversion_factor_decimal ?? "—"}</td><td>{item.base_quantity_decimal ?? "—"}</td><td>{item.unit_cost}</td><td>{item.base_unit_cost ?? "—"}</td></tr>)}</tbody>
+            <thead><tr><th>المنتج</th><th>كمية الشراء</th><th>معامل التحويل</th><th>الكمية الأساسية</th><th>تكلفة وحدة الشراء</th><th>تكلفة الوحدة الأساسية</th><th>مرتجع</th></tr></thead>
+            <tbody>{details.items.map((item) => <tr key={item.id}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity_decimal ?? item.quantity}</td><td>{item.conversion_factor_decimal ?? "—"}</td><td>{item.base_quantity_decimal ?? "—"}</td><td>{item.unit_cost}</td><td>{item.base_unit_cost ?? "—"}</td><td>{mode?.decimal_posting && <><input value={returnQty[item.id] || ""} onChange={(event) => setReturnQty({ ...returnQty, [item.id]: event.target.value })} placeholder="كمية المرتجع" /><button className="btn btn-muted" onClick={() => returnPurchase(item)}>مرتجع</button></>}</td></tr>)}</tbody>
           </table>
         </Modal>
       )}

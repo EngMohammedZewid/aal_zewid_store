@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.deps import get_current_user, get_db_path, require_manager, unwrap
-from api.schemas import BaseUnitIn, CategoryIn, ConversionFactorIn, ProductIn, StockIn, UnitIn
+from api.deps import get_current_user, get_db_path, require_manager, unwrap, unwrap_posting
+from api.schemas import BaseUnitIn, CategoryIn, ConversionFactorIn, DecimalAdjustmentIn, ProductIn, StockIn, UnitIn
 from core.db import (
     add_category,
     add_product,
@@ -77,6 +77,7 @@ def create_product(body: ProductIn, user=Depends(require_manager)):
             body.reorder_level,
             _empty_to_none(body.supplier_id),
             db_path=get_db_path(),
+            base_unit_name=body.base_unit_name,
         )
     )
 
@@ -109,6 +110,22 @@ def set_stock(product_id: int, body: StockIn, user=Depends(require_manager)):
     if body.new_quantity < 0:
         raise HTTPException(status_code=400, detail="كمية المخزون غير صحيحة")
     return unwrap(adjust_stock(product_id, body.new_quantity, db_path=get_db_path()))
+
+
+@router.post("/products/{product_id}/decimal-adjustment")
+def adjust_decimal_stock(product_id: int, body: DecimalAdjustmentIn, user=Depends(require_manager)):
+    from core.phase5_operations import post_stock_adjustment
+
+    return unwrap_posting(
+        post_stock_adjustment(
+            product_id,
+            body.new_quantity,
+            body.reason,
+            body.posting_key,
+            get_db_path(),
+            user_id=user["id"],
+        )
+    )
 
 
 @router.post("/products/{product_id}/units")

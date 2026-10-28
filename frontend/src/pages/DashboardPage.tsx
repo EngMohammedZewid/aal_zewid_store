@@ -7,8 +7,10 @@ import { money } from "../constants";
 
 type Summary = {
   total_products: number;
-  inventory_value: number;
-  low_stock: number;
+  inventory_value: number | null;
+  low_stock: number | null;
+  inventory_status?: string;
+  inventory_available?: boolean;
   sales_today: number;
   returns_today: number;
   expenses_today: number;
@@ -62,8 +64,8 @@ export function DashboardPage() {
           <div className="card"><span>مرتجعات اليوم</span><strong>{money(summary.returns_today)}</strong></div>
           <div className="card"><span>مصروفات اليوم</span><strong>{money(summary.expenses_today)}</strong></div>
           <div className="card"><span>إجمالي المنتجات</span><strong>{summary.total_products}</strong></div>
-          <div className="card"><span>تنبيهات نواقص المخزون</span><strong>{summary.low_stock}</strong></div>
-          <div className="card"><span>إجمالي قيمة المخزون</span><strong>{money(summary.inventory_value)}</strong></div>
+          <div className="card"><span>تنبيهات نواقص المخزون</span><strong>{summary.inventory_available === false ? "مجمّد" : summary.low_stock}</strong></div>
+          <div className="card"><span>إجمالي قيمة المخزون</span><strong>{summary.inventory_available === false ? "مجمّد" : money(summary.inventory_value || 0)}</strong></div>
         </div>
       )}
       <section className="panel">
