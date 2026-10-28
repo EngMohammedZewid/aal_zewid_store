@@ -252,7 +252,7 @@ export function SuppliersPage() {
             </div>
             <p className="note">{WEIGHTED_AVERAGE_COST_ENABLED
               ? "ترحيل متوسط التكلفة مفعّل."
-              : "معاينة فقط. ترحيل متوسط التكلفة واستلام الكميات العشرية غير مفعّل، وزر تسجيل الاستلام الحالي لا يرحّل هذه الأوامر."}</p>
+              : "معاينة فقط. ترحيل متوسط التكلفة واستلام الكميات العشرية ومرتجع الشراء غير مفعّلة، وزر تسجيل الاستلام الحالي لا يرحّل هذه الأوامر."}</p>
             {preview && (
               <p className="note">
                 الكمية الأساسية: {preview.base_quantity_decimal} — إجمالي التكلفة: {preview.line_total_decimal} — تكلفة الوحدة الأساسية: {preview.base_unit_cost}

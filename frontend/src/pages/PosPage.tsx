@@ -47,10 +47,12 @@ type Returnable = {
   id: number;
   product_name: string;
   sku: string;
-  quantity: number;
-  returned_quantity: number;
-  available_return_quantity: number;
-  unit_price: number;
+  quantity: number | null;
+  quantity_label?: string | null;
+  returned_quantity: number | string;
+  available_return_quantity: number | string;
+  unit_price: number | string;
+  line_source?: string;
 };
 type Expense = { id: number; expense_date: string; category: string; description: string; amount: number; payment_method: string; notes?: string | null; reference_number?: string | null };
 
@@ -302,7 +304,7 @@ export function PosPage() {
             </div>
           )}
           {selectedProduct && !FRACTIONAL_POSTING_ENABLED && (
-            <p className="note">الكميات الكسرية إعداد مستقبلي. نقطة البيع ما زالت تقبل أعدادًا صحيحة فقط.</p>
+            <p className="note">الكميات الكسرية إعداد مستقبلي. نقطة البيع ما زالت تقبل أعدادًا صحيحة فقط، وبيع الكسور ولقطات التكلفة ومرتجعاتها غير مفعّلة.</p>
           )}
         </section>
       </div>
@@ -455,6 +457,7 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
 
   function payloadItems() {
     return items
+      .filter((item) => item.line_source !== "decimal")
       .map((item) => ({ original_sale_item_id: item.id, quantity: Number(quantities[item.id] || 0) }))
       .filter((item) => item.quantity > 0);
   }
@@ -497,10 +500,10 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
           {items.map((item) => (
             <tr key={item.id}>
               <td>[{item.sku}] {item.product_name}</td>
-              <td>{item.quantity}</td>
+              <td>{item.quantity_label ?? item.quantity}</td>
               <td>{item.returned_quantity}</td>
               <td>{item.available_return_quantity}</td>
-              <td><input type="number" min={0} max={item.available_return_quantity} value={quantities[item.id] || ""} onChange={(event) => setQuantities({ ...quantities, [item.id]: event.target.value })} /></td>
+              <td>{item.line_source === "decimal" ? "مسار عشري" : <input type="number" min={0} max={Number(item.available_return_quantity)} value={quantities[item.id] || ""} onChange={(event) => setQuantities({ ...quantities, [item.id]: event.target.value })} />}</td>
             </tr>
           ))}
         </tbody>

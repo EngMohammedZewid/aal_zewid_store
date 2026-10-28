@@ -12,8 +12,9 @@ Migration 21 adds the opening-balance audit columns and idempotency binding.
 It also adds a unique index so a product can have one opening row for a
 cutover. ``migrate_phase3`` refuses the repository ``store.db`` before opening
 it. ``init_db`` skips both migrations when its path is that file. Receipt
-posting and verified opening balances refuse that file too, and they do
-nothing while ``WEIGHTED_AVERAGE_COST_ENABLED`` is false.
+posting refuses that file. Preparing an opening balance does not change stock.
+Posting it also requires ``CUTOVER_FROZEN`` and ``WEIGHTED_AVERAGE_COST_ENABLED``.
+A receipt requires ``DECIMAL_ACTIVE`` and the full decimal cutover flags.
 
 The weighted-average quantity is ``stock_quantity_decimal``. The legacy
 ``stock_quantity`` column is left unchanged so current sales keep their
@@ -71,6 +72,7 @@ PENDING_STATUS = "قيد الانتظار"
 RECEIVED_STATUS = "تم الاستلام"
 PURCHASE_SCOPE = "purchase_receipt"
 OPENING_SCOPE = "opening_balance"
+OPENING_PREPARE_SCOPE = "opening_prepare"
 
 
 def apply_phase3(cursor):
@@ -331,6 +333,295 @@ def create_snapshot_purchase_order(supplier_id, lines, db_path):
         connection.close()
 
 
+def _opening_inputs(product_id, quantity, average_cost, posting_key, verified_by, base_unit_id, verification_date, reconciliation_reason, zero_stock_authorized):
+    key = _clean_key(posting_key)
+    if key is None:
+        return None, "مفتاح الترحيل مطلوب."
+    verified_name = _clean_text(verified_by)
+    verified_at = _clean_text(verification_date)
+    if verified_name is None or verified_at is None:
+        return None, "بيانات التحقق مطلوبة: اسم المعتمد وتاريخ التحقق."
+    if isinstance(base_unit_id, bool) or not isinstance(base_unit_id, int):
+        return None, "الوحدة الأساسية المعتمدة مطلوبة."
+    if not isinstance(zero_stock_authorized, bool):
+        return None, "اعتماد التصفير يجب أن يكون قيمة منطقية صريحة."
+    reason = _clean_text(reconciliation_reason)
+    try:
+        quantity_value = accept_quantity(quantity)
+        if quantity_value < 0:
+            raise DecimalInputError("opening quantity must not be negative")
+        average_value = None
+        if quantity_value > 0:
+            if average_cost is None:
+                raise DecimalInputError("verified average cost is required")
+            average_value = accept_average_cost(average_cost)
+        elif average_cost not in (None, ""):
+            average_value = accept_average_cost(average_cost)
+    except DecimalInputError:
+        return None, "الرصيد الافتتاحي أو متوسط التكلفة غير صالح."
+    stored_average = None if average_value is None else average_cost_to_storage(average_value)
+    request_payload = {
+        "average_cost": stored_average,
+        "base_unit_id": base_unit_id,
+        "cutover_id": PHASE3_CUTOVER_ID,
+        "operation": OPENING_PREPARE_SCOPE,
+        "product_id": int(product_id),
+        "quantity_decimal": decimal_to_text(quantity_value),
+        "reconciliation_reason": reason,
+        "verification_date": verified_at,
+        "verified_by": verified_name,
+        "zero_stock_authorized": zero_stock_authorized,
+    }
+    return {
+        "key": key,
+        "verified_name": verified_name,
+        "verified_at": verified_at,
+        "reason": reason,
+        "quantity": quantity_value,
+        "stored_average": stored_average,
+        "zero_stock_authorized": zero_stock_authorized,
+        "request_payload": request_payload,
+    }, None
+
+
+def _opening_product(cursor, product_id, base_unit_id, quantity_value, zero_stock_authorized, reason):
+    cursor.execute(
+        """
+        SELECT id, selling_price, cost_price, stock_quantity, stock_quantity_decimal, average_cost, base_unit_id
+        FROM products WHERE id=?
+        """,
+        (product_id,),
+    )
+    product = cursor.fetchone()
+    if product is None:
+        return None, "المنتج غير موجود."
+    if product["base_unit_id"] is not None and product["base_unit_id"] != base_unit_id:
+        return None, "الوحدة الأساسية لا تطابق الوحدة المعتمدة للمنتج."
+    cursor.execute("SELECT id FROM units WHERE id=?", (base_unit_id,))
+    if cursor.fetchone() is None:
+        return None, "الوحدة الأساسية غير موجودة."
+    legacy_quantity = parse_decimal(0 if product["stock_quantity"] is None else product["stock_quantity"])
+    if quantity_value == 0 and legacy_quantity > 0 and (not zero_stock_authorized or reason is None):
+        return None, "اعتماد المدير وسبب المطابقة مطلوبان لتصفير رصيد حالي موجب."
+    return product, None
+
+
+def prepare_opening_balance(
+    product_id,
+    quantity,
+    average_cost,
+    posting_key,
+    db_path,
+    verified_by=None,
+    notes=None,
+    base_unit_id=None,
+    verification_date=None,
+    reconciliation_reason=None,
+    zero_stock_authorized=False,
+):
+    """Record a proposed opening count. Product stock and average cost stay unchanged."""
+    if is_production_database(db_path):
+        return False, "تم رفض قاعدة بيانات الإنتاج."
+    values, error = _opening_inputs(
+        product_id, quantity, average_cost, posting_key, verified_by, base_unit_id, verification_date, reconciliation_reason, zero_stock_authorized
+    )
+    if error is not None:
+        return False, error
+    from core.cutover import PREPARED, preparation_block
+    from core.db import get_connection, _now_str
+
+    payload_hash = _payload_hash(values["request_payload"])
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        blocked = preparation_block(cursor)
+        if blocked is not None:
+            connection.rollback()
+            return False, blocked
+        if not _posting_tables_ready(cursor):
+            connection.rollback()
+            return False, "جداول الترحيل غير متاحة في قاعدة البيانات هذه."
+        replay = _idempotent_replay(cursor, values["key"], OPENING_PREPARE_SCOPE, payload_hash)
+        if replay is not None:
+            connection.rollback()
+            return replay
+        product, product_error = _opening_product(cursor, product_id, base_unit_id, values["quantity"], values["zero_stock_authorized"], values["reason"])
+        if product_error is not None:
+            connection.rollback()
+            return False, product_error
+        cursor.execute(
+            "SELECT id, preparation_status, prepare_posting_key FROM opening_balances WHERE product_id=? AND cutover_id=?",
+            (product_id, PHASE3_CUTOVER_ID),
+        )
+        existing = cursor.fetchone()
+        if existing is not None and existing["preparation_status"] == "POSTED":
+            connection.rollback()
+            return posting_conflict("يوجد رصيد افتتاحي مرحّل لهذا المنتج في هذه المرحلة.")
+        if (
+            existing is not None
+            and existing["preparation_status"] == "PENDING"
+            and existing["prepare_posting_key"]
+            and existing["prepare_posting_key"] != values["key"]
+        ):
+            connection.rollback()
+            return posting_conflict("يوجد تحضير سابق لهذا المنتج بمفتاح مختلف.")
+        snapshot = int(product["stock_quantity"] or 0)
+        response = {
+            "product_id": int(product_id),
+            "quantity_decimal": decimal_to_text(values["quantity"]),
+            "average_cost": values["stored_average"],
+            "base_unit_id": base_unit_id,
+            "cutover_id": PHASE3_CUTOVER_ID,
+            "preparation_status": PREPARED,
+            "legacy_stock_snapshot": snapshot,
+            "idempotent": False,
+        }
+        if existing is None:
+            cursor.execute(
+                """
+                INSERT INTO opening_balances (
+                    product_id, base_unit_id, quantity_decimal, average_cost, notes, verified_by,
+                    verification_date, created_at, posting_key, cutover_id, reconciliation_reason,
+                    zero_stock_authorized, preparation_status, legacy_stock_snapshot, prepare_posting_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    product_id,
+                    base_unit_id,
+                    decimal_to_text(values["quantity"]),
+                    values["stored_average"],
+                    notes,
+                    values["verified_name"],
+                    values["verified_at"],
+                    _now_str(),
+                    PHASE3_CUTOVER_ID,
+                    values["reason"],
+                    1 if values["zero_stock_authorized"] else 0,
+                    PREPARED,
+                    snapshot,
+                    values["key"],
+                ),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE opening_balances
+                SET base_unit_id=?, quantity_decimal=?, average_cost=?, notes=?, verified_by=?,
+                    verification_date=?, reconciliation_reason=?, zero_stock_authorized=?,
+                    preparation_status=?, legacy_stock_snapshot=?, approved_at=NULL, prepare_posting_key=?
+                WHERE id=? AND preparation_status IS NOT ?
+                """,
+                (
+                    base_unit_id,
+                    decimal_to_text(values["quantity"]),
+                    values["stored_average"],
+                    notes,
+                    values["verified_name"],
+                    values["verified_at"],
+                    values["reason"],
+                    1 if values["zero_stock_authorized"] else 0,
+                    PREPARED,
+                    snapshot,
+                    values["key"],
+                    existing["id"],
+                    "POSTED",
+                ),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False, "تعذر تحديث تحضير الرصيد الافتتاحي."
+        unchanged = cursor.execute(
+            "SELECT selling_price, cost_price, stock_quantity, stock_quantity_decimal, average_cost FROM products WHERE id=?",
+            (product_id,),
+        ).fetchone()
+        if (
+            unchanged["selling_price"] != product["selling_price"]
+            or unchanged["cost_price"] != product["cost_price"]
+            or unchanged["stock_quantity"] != product["stock_quantity"]
+            or unchanged["stock_quantity_decimal"] != product["stock_quantity_decimal"]
+            or unchanged["average_cost"] != product["average_cost"]
+        ):
+            connection.rollback()
+            return False, "تم إيقاف التحضير لأن بيانات المنتج تغيرت."
+        _insert_posting_key(cursor, values["key"], OPENING_PREPARE_SCOPE, payload_hash, response, _now_str())
+        connection.commit()
+        return True, response
+    except sqlite3.IntegrityError as exc:
+        connection.rollback()
+        return _integrity_conflict(exc)
+    except Exception:
+        connection.rollback()
+        return False, "حدث خطأ، لم يتم حفظ أي تغييرات."
+    finally:
+        connection.close()
+
+
+def approve_opening_balance(product_id, db_path, approved_by):
+    """Accept a prepared count only when legacy stock still matches the snapshot."""
+    if is_production_database(db_path):
+        return False, "تم رفض قاعدة بيانات الإنتاج."
+    actor = str(approved_by or "").strip()
+    if not actor:
+        return False, "اسم المعتمد مطلوب."
+    from core.cutover import APPROVED, POSTED, STALE, opening_post_block
+    from core.db import get_connection, _now_str
+
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        blocked = opening_post_block(cursor)
+        if blocked is not None:
+            connection.rollback()
+            return False, blocked
+        cursor.execute(
+            """
+            SELECT id, preparation_status, legacy_stock_snapshot, quantity_decimal, average_cost
+            FROM opening_balances
+            WHERE product_id=? AND cutover_id=?
+            """,
+            (product_id, PHASE3_CUTOVER_ID),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            connection.rollback()
+            return False, "لا يوجد تحضير للرصيد الافتتاحي."
+        if row["preparation_status"] == POSTED:
+            connection.rollback()
+            return True, {"product_id": int(product_id), "preparation_status": POSTED, "idempotent": True}
+        cursor.execute("SELECT stock_quantity, stock_quantity_decimal, average_cost FROM products WHERE id=?", (product_id,))
+        product = cursor.fetchone()
+        current_stock = int(product["stock_quantity"] or 0)
+        if row["legacy_stock_snapshot"] is None or int(row["legacy_stock_snapshot"]) != current_stock:
+            cursor.execute(
+                "UPDATE opening_balances SET preparation_status=?, approved_at=NULL WHERE id=?",
+                (STALE, row["id"]),
+            )
+            connection.commit()
+            return False, "الجرد لم يعد صالحاً لأن الرصيد تغيّر بعد التحضير. يلزم جرد جديد."
+        if row["preparation_status"] == APPROVED:
+            connection.rollback()
+            return True, {"product_id": int(product_id), "preparation_status": APPROVED, "idempotent": True}
+        if row["preparation_status"] != "PENDING":
+            connection.rollback()
+            return False, "تحضير الرصيد الافتتاحي غير جاهز للاعتماد."
+        cursor.execute(
+            "UPDATE opening_balances SET preparation_status=?, approved_at=? WHERE id=? AND preparation_status=?",
+            (APPROVED, _now_str(), row["id"], "PENDING"),
+        )
+        if cursor.rowcount != 1:
+            connection.rollback()
+            return False, "تعذر اعتماد الرصيد الافتتاحي."
+        connection.commit()
+        return True, {"product_id": int(product_id), "preparation_status": APPROVED, "idempotent": False, "approved_by": actor}
+    except Exception:
+        connection.rollback()
+        return False, "حدث خطأ، لم يتم حفظ أي تغييرات."
+    finally:
+        connection.close()
+
+
 def post_verified_opening_balance(
     product_id,
     quantity,
@@ -394,12 +685,17 @@ def post_verified_opening_balance(
         "zero_stock_authorized": zero_stock_authorized,
     }
     payload_hash = _payload_hash(request_payload)
+    from core.cutover import POSTED, opening_post_block
     from core.db import get_connection, _now_str
 
     connection = get_connection(db_path)
     try:
         cursor = connection.cursor()
         cursor.execute("BEGIN IMMEDIATE")
+        blocked = opening_post_block(cursor)
+        if blocked is not None:
+            connection.rollback()
+            return False, blocked
         if not _posting_tables_ready(cursor):
             connection.rollback()
             return False, "جداول الترحيل غير متاحة في قاعدة البيانات هذه."
@@ -408,58 +704,55 @@ def post_verified_opening_balance(
             connection.rollback()
             return replay
         cursor.execute(
-            "SELECT id, selling_price, cost_price, stock_quantity, base_unit_id FROM products WHERE id=?",
+            """
+            SELECT id, quantity_decimal, average_cost, base_unit_id, preparation_status, legacy_stock_snapshot,
+                   zero_stock_authorized, reconciliation_reason, posting_key
+            FROM opening_balances
+            WHERE product_id=? AND cutover_id=?
+            """,
+            (product_id, PHASE3_CUTOVER_ID),
+        )
+        prepared = cursor.fetchone()
+        if prepared is None or prepared["preparation_status"] != "APPROVED":
+            connection.rollback()
+            return False, "لا يوجد رصيد افتتاحي معتمد لهذا المنتج."
+        if prepared["posting_key"]:
+            connection.rollback()
+            return posting_conflict("يوجد رصيد افتتاحي مرحّل لهذا المنتج في هذه المرحلة.")
+        if decimal_from_storage(prepared["quantity_decimal"]) != quantity_value or prepared["average_cost"] != stored_average:
+            connection.rollback()
+            return False, "الكمية أو المتوسط لا يطابق الجرد المعتمد."
+        if prepared["base_unit_id"] != base_unit_id:
+            connection.rollback()
+            return False, "الوحدة الأساسية لا تطابق الجرد المعتمد."
+        cursor.execute(
+            "SELECT id, selling_price, cost_price, stock_quantity, stock_quantity_decimal, average_cost, base_unit_id FROM products WHERE id=?",
             (product_id,),
         )
         product = cursor.fetchone()
         if product is None:
             connection.rollback()
             return False, "المنتج غير موجود."
-        if product["base_unit_id"] is not None and product["base_unit_id"] != base_unit_id:
+        if int(product["stock_quantity"] or 0) != int(prepared["legacy_stock_snapshot"]):
             connection.rollback()
-            return False, "الوحدة الأساسية لا تطابق الوحدة المعتمدة للمنتج."
-        cursor.execute("SELECT id FROM units WHERE id=?", (base_unit_id,))
-        if cursor.fetchone() is None:
-            connection.rollback()
-            return False, "الوحدة الأساسية غير موجودة."
-        cursor.execute(
-            "SELECT posting_key FROM opening_balances WHERE product_id=? AND cutover_id=?",
-            (product_id, PHASE3_CUTOVER_ID),
-        )
-        if cursor.fetchone() is not None:
-            connection.rollback()
-            return posting_conflict("يوجد رصيد افتتاحي متحقق لهذا المنتج في هذه المرحلة.")
-        legacy_quantity = parse_decimal(0 if product["stock_quantity"] is None else product["stock_quantity"])
-        if quantity_value == 0 and legacy_quantity > 0 and (not zero_stock_authorized or reason is None):
-            connection.rollback()
-            return False, "اعتماد المدير وسبب المطابقة مطلوبان لتصفير رصيد حالي موجب."
+            return False, "الجرد لم يعد صالحاً لأن الرصيد تغيّر بعد الاعتماد."
         cursor.execute(
             "UPDATE products SET stock_quantity_decimal=?, average_cost=? WHERE id=?",
-            (decimal_to_text(quantity_value), stored_average, product_id),
+            (prepared["quantity_decimal"], prepared["average_cost"], product_id),
         )
+        if product["base_unit_id"] is None:
+            cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS NULL", (base_unit_id, product_id))
         cursor.execute(
             """
-            INSERT INTO opening_balances (
-                product_id, base_unit_id, quantity_decimal, average_cost, notes, verified_by,
-                verification_date, created_at, posting_key, cutover_id, reconciliation_reason,
-                zero_stock_authorized
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            UPDATE opening_balances
+            SET posting_key=?, preparation_status=?, posted_at=?
+            WHERE id=? AND preparation_status='APPROVED' AND posting_key IS NULL
             """,
-            (
-                product_id,
-                base_unit_id,
-                decimal_to_text(quantity_value),
-                stored_average,
-                notes,
-                verified_name,
-                verified_at,
-                _now_str(),
-                key,
-                PHASE3_CUTOVER_ID,
-                reason,
-                1 if zero_stock_authorized else 0,
-            ),
+            (key, POSTED, _now_str(), prepared["id"]),
         )
+        if cursor.rowcount != 1:
+            connection.rollback()
+            return False, "تعذر تثبيت الرصيد الافتتاحي."
         response = {
             "product_id": int(product_id),
             "quantity_decimal": decimal_to_text(quantity_value),
@@ -494,12 +787,58 @@ def post_verified_opening_balance(
         connection.close()
 
 
+def commit_opening_for_cutover(product_id, quantity, average_cost, posting_key, db_path, backup_path, actor="counter", **kwargs):
+    """Prepare a count, freeze legacy stock, approve it, and post it.
+
+    Posting still happens only in ``CUTOVER_FROZEN``. The caller's key is the
+    post key. Preparation uses a separate key so the two documents stay distinct.
+    """
+    existing_key = _cross_scope_posting_key(db_path, posting_key)
+    if existing_key is not None:
+        return existing_key
+    prepared = prepare_opening_balance(product_id, quantity, average_cost, f"{posting_key}#prepare", db_path, **kwargs)
+    if not prepared[0]:
+        return prepared
+    from core.cutover import CUTOVER_FROZEN, DECIMAL_ACTIVE, LEGACY_ACTIVE, current_cutover_state, freeze_legacy_stock, verify_cutover_backup
+
+    state = current_cutover_state(db_path)
+    if state == LEGACY_ACTIVE:
+        verified = verify_cutover_backup(db_path, backup_path, actor)
+        if not verified[0]:
+            return verified
+        frozen = freeze_legacy_stock(db_path, actor)
+        if not frozen[0]:
+            return frozen
+    elif state == DECIMAL_ACTIVE:
+        return False, "لا يمكن ترحيل الرصيد الافتتاحي بعد اعتماد الرصيد العشري."
+    elif state != CUTOVER_FROZEN:
+        return False, "حالة التحويل غير مقروءة."
+    approved = approve_opening_balance(product_id, db_path, kwargs.get("verified_by") or actor)
+    if not approved[0]:
+        return approved
+    return post_verified_opening_balance(
+        product_id,
+        quantity,
+        average_cost,
+        posting_key,
+        db_path,
+        verified_by=kwargs.get("verified_by"),
+        notes=kwargs.get("notes"),
+        base_unit_id=kwargs.get("base_unit_id"),
+        verification_date=kwargs.get("verification_date"),
+        reconciliation_reason=kwargs.get("reconciliation_reason"),
+        zero_stock_authorized=kwargs.get("zero_stock_authorized", False),
+    )
+
+
 def post_purchase_receipt(po_id, posting_key, db_path):
     """Post one receipt atomically. Replaying the same key does not post twice."""
-    if not WEIGHTED_AVERAGE_COST_ENABLED:
-        return False, "ترحيل متوسط التكلفة غير مفعّل."
     if is_production_database(db_path):
         return False, "تم رفض قاعدة بيانات الإنتاج."
+    from core.phase4_sales import decimal_cutover_enabled
+
+    if not decimal_cutover_enabled():
+        return False, "استلام الكميات العشرية يتطلب التحويل الكامل، ولا يُقبل بينما تحديثات المخزون القديمة فعّالة."
     key = _clean_key(posting_key)
     if key is None:
         return False, "مفتاح الترحيل مطلوب."
@@ -509,6 +848,12 @@ def post_purchase_receipt(po_id, posting_key, db_path):
     try:
         cursor = connection.cursor()
         cursor.execute("BEGIN IMMEDIATE")
+        from core.cutover import decimal_operation_block
+
+        blocked = decimal_operation_block(cursor)
+        if blocked is not None:
+            connection.rollback()
+            return False, blocked
         if not _phase3_ready(cursor) or not _posting_tables_ready(cursor):
             connection.rollback()
             return False, "ترحيل الاستلام غير متاح في قاعدة البيانات هذه."
@@ -620,6 +965,25 @@ def post_purchase_receipt(po_id, posting_key, db_path):
         connection.close()
 
 
+def _cross_scope_posting_key(db_path, posting_key):
+    """Reject an opening when its post key already belongs to another operation."""
+    key = _clean_key(posting_key)
+    if key is None:
+        return None
+    from core.db import get_connection
+
+    connection = get_connection(db_path)
+    try:
+        cursor = connection.cursor()
+        cursor.execute("SELECT scope FROM posting_keys WHERE posting_key=?", (key,))
+        row = cursor.fetchone()
+        if row is not None and row["scope"] != OPENING_SCOPE:
+            return posting_conflict("مفتاح الترحيل مستخدم في عملية أخرى.")
+        return None
+    finally:
+        connection.close()
+
+
 def posting_conflict(detail):
     """Explicit conflict. API callers map ``status_code`` 409."""
     return False, {"conflict": True, "status_code": 409, "detail": detail}
@@ -683,14 +1047,14 @@ def _receipt_request_payload(po_id, lines):
 def _has_authorized_zero_opening(cursor, product_id):
     cursor.execute(
         """
-        SELECT quantity_decimal, zero_stock_authorized
+        SELECT quantity_decimal, zero_stock_authorized, preparation_status
         FROM opening_balances
         WHERE product_id=? AND cutover_id=?
         """,
         (product_id, PHASE3_CUTOVER_ID),
     )
     row = cursor.fetchone()
-    if row is None or row["zero_stock_authorized"] != 1:
+    if row is None or row["zero_stock_authorized"] != 1 or row["preparation_status"] != "POSTED":
         return False
     quantity = decimal_from_storage(row["quantity_decimal"])
     return quantity == 0

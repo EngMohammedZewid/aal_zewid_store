@@ -11,11 +11,13 @@ from fastapi.testclient import TestClient
 
 from core.db import add_product, add_supplier, ensure_product_unit, init_db, mark_po_received, set_unit_conversion_factor
 from core.decimals import DecimalInputError, average_cost_to_storage
+from core.cutover import activate_decimal_cutover
 from core.phase1_foundation import ProductionMigrationBlocked
 from core.phase3_purchasing import (
     PHASE3_CUTOVER_ID,
     WEIGHTED_AVERAGE_COST_ENABLED,
     calculate_weighted_average,
+    commit_opening_for_cutover,
     confirmed_purchase_conversion,
     create_snapshot_purchase_order,
     migrate_phase3,
@@ -179,6 +181,18 @@ class ReceiptTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def _backup(self):
+        backup_path = self.db_path + ".cutover-backup"
+        if not os.path.exists(backup_path):
+            source = sqlite3.connect(self.db_path)
+            target = sqlite3.connect(backup_path)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+                source.close()
+        return backup_path
+
     def _open(self, product_id, quantity, average, key, **kwargs):
         fields = {
             "verified_by": "counter",
@@ -186,7 +200,26 @@ class ReceiptTests(unittest.TestCase):
             "verification_date": "2026-10-27 15:00:00",
         }
         fields.update(kwargs)
-        return post_verified_opening_balance(product_id, quantity, average, key, self.db_path, **fields)
+        return commit_opening_for_cutover(product_id, quantity, average, key, self.db_path, self._backup(), actor="counter", **fields)
+
+    def _activate_decimal(self):
+        from core.cutover import DECIMAL_ACTIVE, LEGACY_ACTIVE, current_cutover_state, freeze_legacy_stock, verify_cutover_backup
+
+        state = current_cutover_state(self.db_path)
+        if state == DECIMAL_ACTIVE:
+            return True, {"state": state}
+        if state == LEGACY_ACTIVE:
+            verified = verify_cutover_backup(self.db_path, self._backup(), "tester")
+            self.assertTrue(verified[0], verified[1])
+            frozen = freeze_legacy_stock(self.db_path, "tester")
+            self.assertTrue(frozen[0], frozen[1])
+        activated = activate_decimal_cutover(self.db_path, "tester")
+        self.assertTrue(activated[0], activated[1])
+        return activated
+
+    def _receive(self, po_id, key):
+        self._activate_decimal()
+        return post_purchase_receipt(po_id, key, self.db_path)
 
     def _order(self, quantity, conversion, cost, unit_name):
         success, payload = create_snapshot_purchase_order(
@@ -228,9 +261,10 @@ class ReceiptTests(unittest.TestCase):
     def test_receipts_opening_balance_duplicate_and_rollback(self):
         sales_before = self._sale_snapshot()
         self.assertGreater(len(sales_before), 0)
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
-            blocked = self._product("P3-LEGACY-STOCK", stock=5, cost=99, selling=150)
-            ensure_product_unit(blocked, "Piece", 1, cost_price=99, selling_price=150, is_default=True, db_path=self.db_path)
+        blocked = self._product("P3-LEGACY-STOCK", stock=5, cost=99, selling=150)
+        ensure_product_unit(blocked, "Piece", 1, cost_price=99, selling_price=150, is_default=True, db_path=self.db_path)
+        other = self._product("P3-OPEN", stock=0, cost=99, selling=80)
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
             connection = sqlite3.connect(self.db_path)
             try:
                 blocked_unit = connection.execute("SELECT id FROM product_units WHERE product_id=?", (blocked,)).fetchone()[0]
@@ -245,8 +279,12 @@ class ReceiptTests(unittest.TestCase):
             self.assertFalse(post_purchase_receipt(payload["purchase_order_id"], "blocked-stock", self.db_path)[0])
 
             self.assertTrue(self._open(self.product_id, "0", None, "open-zero")[0])
+            self.assertTrue(self._open(other, "10", "8.000000", "open-10")[0])
+            conflict = self._open(other, "99", "1.000000", "open-10")
+            self.assertFalse(conflict[0])
+            self.assertEqual(conflict[1]["status_code"], 409)
             first = self._order("2", "24", "240", "Carton")
-            posted, result = post_purchase_receipt(first, "receipt-1", self.db_path)
+            posted, result = self._receive(first, "receipt-1")
             self.assertTrue(posted, result)
             self.assertEqual(result["lines"][0]["average_cost"], "10.000000")
             self.assertEqual(result["lines"][0]["stock_quantity_decimal"], "48.00000000")
@@ -261,11 +299,6 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(result["lines"][0]["average_cost"], "10.666667")
             self.assertEqual(result["lines"][0]["stock_quantity_decimal"], "72.00000000")
 
-            other = self._product("P3-OPEN", stock=0, cost=99, selling=80)
-            self.assertTrue(self._open(other, "10", "8.000000", "open-10")[0])
-            conflict = self._open(other, "99", "1.000000", "open-10")
-            self.assertFalse(conflict[0])
-            self.assertEqual(conflict[1]["status_code"], 409)
             ensure_product_unit(other, "Carton", 24, cost_price=99, selling_price=80, is_default=True, db_path=self.db_path)
             connection = sqlite3.connect(self.db_path)
             try:
@@ -319,7 +352,8 @@ class ReceiptTests(unittest.TestCase):
         def attempt(key):
             results.append(post_purchase_receipt(po_id, key, self.db_path))
 
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
+            self._activate_decimal()
             first = threading.Thread(target=attempt, args=("concurrent-a",))
             second = threading.Thread(target=attempt, args=("concurrent-b",))
             first.start()
@@ -334,7 +368,9 @@ class ReceiptTests(unittest.TestCase):
 
     def test_opening_replay_conflict_and_authorized_zero(self):
         sales_before = self._sale_snapshot()
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        other = self._product("P3-OTHER-KEY", stock=0, cost=99, selling=80)
+        legacy = self._product("P3-LEGACY-ZERO", stock=5, cost=99, selling=80)
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
             self.assertFalse(post_verified_opening_balance(self.product_id, "1", "5", "missing-verification", self.db_path, base_unit_id=self._base_unit_id(), verification_date="2026-10-27 15:00:00")[0])
             self.assertFalse(post_verified_opening_balance(self.product_id, "1", "5", "missing-unit", self.db_path, verified_by="counter", verification_date="2026-10-27 15:00:00")[0])
             first = self._open(self.product_id, "10", "8.000000", "same-opening")
@@ -351,12 +387,10 @@ class ReceiptTests(unittest.TestCase):
             second_key = self._open(self.product_id, "10", "8.000000", "second-opening")
             self.assertFalse(second_key[0])
             self.assertEqual(second_key[1]["status_code"], 409)
-            other = self._product("P3-OTHER-KEY", stock=0, cost=99, selling=80)
             other_conflict = self._open(other, "4", "3.000000", "same-opening")
             self.assertFalse(other_conflict[0])
             self.assertEqual(other_conflict[1]["status_code"], 409)
 
-            legacy = self._product("P3-LEGACY-ZERO", stock=5, cost=99, selling=80)
             unauthorized = self._open(legacy, "0", None, "unauthorized-zero", reconciliation_reason="counted empty")
             self.assertFalse(unauthorized[0])
             missing_reason = self._open(legacy, "0", None, "missing-reason", zero_stock_authorized=True)
@@ -401,7 +435,7 @@ class ReceiptTests(unittest.TestCase):
                 self.db_path,
             )
             self.assertTrue(success, payload)
-            posted, result = post_purchase_receipt(payload["purchase_order_id"], "after-authorized-zero", self.db_path)
+            posted, result = self._receive(payload["purchase_order_id"], "after-authorized-zero")
             self.assertTrue(posted, result)
             self.assertEqual(result["lines"][0]["stock_quantity_decimal"], "1.00000000")
             self.assertEqual(result["lines"][0]["average_cost"], "10.000000")
@@ -416,7 +450,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(self._product_row()[2], 150)
 
     def test_failed_opening_rolls_back_and_receipt_payload_conflicts(self):
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
             with patch("core.phase3_purchasing._insert_posting_key", side_effect=RuntimeError("forced failure")):
                 failed = self._open(self.product_id, "4", "6.000000", "rollback-opening")
             self.assertFalse(failed[0])
@@ -435,7 +469,7 @@ class ReceiptTests(unittest.TestCase):
             self.assertIsNone(key)
 
             first = self._order("2", "6", "30", "Pack")
-            posted, result = post_purchase_receipt(first, "shared-receipt", self.db_path)
+            posted, result = self._receive(first, "shared-receipt")
             self.assertTrue(posted, result)
             replay = post_purchase_receipt(first, "shared-receipt", self.db_path)
             self.assertTrue(replay[0], replay[1])
@@ -462,7 +496,7 @@ class ReceiptTests(unittest.TestCase):
         unverified = self._product("P3-UNVERIFIED", stock=5, cost=99, selling=70)
         ensure_product_unit(verified, "Piece", 1, cost_price=99, selling_price=70, is_default=True, db_path=self.db_path)
         ensure_product_unit(unverified, "Piece", 1, cost_price=99, selling_price=70, is_default=True, db_path=self.db_path)
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
             self.assertTrue(self._open(verified, "10", "8.000000", "mixed-open")[0])
             connection = sqlite3.connect(self.db_path)
             try:
@@ -479,6 +513,7 @@ class ReceiptTests(unittest.TestCase):
                 self.db_path,
             )
             self.assertTrue(success, payload)
+            self._activate_decimal()
             posted, result = post_purchase_receipt(payload["purchase_order_id"], "mixed-receipt", self.db_path)
             self.assertFalse(posted, result)
             connection = sqlite3.connect(self.db_path)
@@ -522,7 +557,8 @@ class ReceiptTests(unittest.TestCase):
             connection.close()
         self.assertEqual(line, ("24.5000", "49.00000000", "480.000000"))
         self.assertEqual(pieces_after, 24)
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
+            self._activate_decimal()
             posted, result = post_purchase_receipt(po_id, "decimal-conversion", self.db_path)
         self.assertTrue(posted, result)
         self.assertEqual(result["lines"][0]["base_quantity"], "49.00000000")
@@ -542,7 +578,7 @@ class ProductionAndApiTests(unittest.TestCase):
         with self.assertRaises(ProductionMigrationBlocked):
             migrate_phase3(production)
         self.assertFalse(post_purchase_receipt(1, "prod", production)[0])
-        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True):
+        with patch("core.phase3_purchasing.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.FRACTIONAL_POSTING_ENABLED", True), patch("core.phase4_sales.WEIGHTED_AVERAGE_COST_ENABLED", True), patch("core.phase4_sales.LEGACY_STOCK_WRITERS_ACTIVE", False):
             self.assertFalse(post_purchase_receipt(1, "prod", production)[0])
             self.assertFalse(post_verified_opening_balance(1, "1", "1", "prod-open", production)[0])
         self.assertEqual(production.stat().st_size, before_size)

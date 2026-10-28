@@ -19,7 +19,7 @@ type Summary = {
 };
 
 type Sale = { id: number; sale_date: string; customer_name: string | null; total_amount: number; payment_method: string };
-type SaleItem = { sku: string; product_name: string; quantity: number; unit_price: number; subtotal: number; unit_name?: string };
+type SaleItem = { sku: string; product_name: string; quantity: number | null; quantity_label?: string | null; unit_price: number; subtotal: number; unit_name?: string };
 
 export function DashboardPage() {
   const { user } = useAuth();
@@ -94,7 +94,7 @@ export function DashboardPage() {
             <thead><tr><th>المنتج</th><th>الكمية</th><th>سعر الوحدة</th><th>المجموع</th></tr></thead>
             <tbody>
               {receipt.items.map((item, index) => (
-                <tr key={index}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.subtotal)}</td></tr>
+                <tr key={index}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity_label ?? item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.subtotal)}</td></tr>
               ))}
             </tbody>
           </table>

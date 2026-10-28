@@ -178,6 +178,80 @@ class ReturnIn(BaseModel):
     notes: Optional[str] = None
 
 
+def _require_decimal_text(value):
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ValueError("القيمة يجب أن تكون نصًا عشريًا")
+    return value
+
+
+class DecimalSaleLineIn(BaseModel):
+    product_id: int
+    product_unit_id: int
+    quantity: str
+    conversion_factor: str
+    unit_price: str
+
+    @field_validator("quantity", "conversion_factor", "unit_price", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalSaleIn(BaseModel):
+    items: List[DecimalSaleLineIn]
+    discount: str = "0.00"
+    payment_method: str
+    customer_id: Optional[int] = None
+    posting_key: str
+
+    @field_validator("discount", mode="before")
+    @classmethod
+    def require_discount_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalSalePreviewIn(BaseModel):
+    quantity: str
+    conversion_factor: str
+    unit_price: str
+    average_cost: Optional[str] = None
+
+    @field_validator("quantity", "conversion_factor", "unit_price", "average_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if value is None:
+            return None
+        return _require_decimal_text(value)
+
+
+class DecimalCustomerReturnLineIn(BaseModel):
+    original_sale_item_id: int
+    quantity: str
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalCustomerReturnIn(BaseModel):
+    original_sale_id: int
+    items: List[DecimalCustomerReturnLineIn]
+    posting_key: str
+    refund_method: str = "نفس طريقة الدفع الأصلية"
+
+
+class DecimalPurchaseReturnIn(BaseModel):
+    purchase_order_item_id: int
+    quantity: str
+    posting_key: str
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
 class UserIn(BaseModel):
     username: str
     password: str

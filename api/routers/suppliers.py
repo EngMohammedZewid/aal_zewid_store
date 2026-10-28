@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.deps import get_db_path, require_manager, unwrap
-from api.schemas import DecimalPurchaseOrderIn, PurchaseOrderIn, PurchasePreviewIn, SupplierIn
+from api.deps import get_db_path, require_manager, unwrap, unwrap_posting
+from api.schemas import DecimalPurchaseOrderIn, DecimalPurchaseReturnIn, PurchaseOrderIn, PurchasePreviewIn, SupplierIn
 from core.db import add_supplier, create_purchase_order, get_all_purchase_orders, get_all_suppliers, get_po_items, mark_po_received, round_amount
 from core.decimals import WEIGHTED_AVERAGE_COST_ENABLED, DecimalInputError, decimal_from_storage, decimal_to_text
 from core.phase3_purchasing import create_snapshot_purchase_order, quote_payload, resolve_purchase_conversion
@@ -107,3 +107,10 @@ def create_po(body: PurchaseOrderIn, user=Depends(require_manager)):
 @router.post("/purchase-orders/{po_id}/receive")
 def receive_po(po_id: int, user=Depends(require_manager)):
     return unwrap(mark_po_received(po_id, db_path=get_db_path()))
+
+
+@router.post("/purchase-returns/decimal")
+def commit_decimal_purchase_return(body: DecimalPurchaseReturnIn, user=Depends(require_manager)):
+    from core.phase4_sales import post_purchase_return
+
+    return unwrap_posting(post_purchase_return(body.purchase_order_item_id, body.quantity, body.posting_key, get_db_path()))

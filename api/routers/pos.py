@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.deps import get_current_user, get_db_path, unwrap
-from api.schemas import CloseSessionIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
+from api.deps import get_current_user, get_db_path, unwrap, unwrap_posting
+from api.schemas import CloseSessionIn, DecimalCustomerReturnIn, DecimalSaleIn, DecimalSalePreviewIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
 from core.db import (
     add_expense,
     calculate_session_summary,
@@ -213,3 +213,70 @@ def return_detail(return_id: int, user=Depends(get_current_user)):
     if not details:
         raise HTTPException(status_code=404, detail="فاتورة الاسترجاع غير موجودة")
     return details
+
+
+@router.post("/decimal-sales/preview")
+def preview_decimal_sale(body: DecimalSalePreviewIn, user=Depends(get_current_user)):
+    """Quote one decimal line. This route does not open the store database or post a sale."""
+    from core.decimals import DecimalInputError, decimal_to_text
+    from core.phase4_sales import _posting_enabled, quote_sale_line
+
+    try:
+        quote = quote_sale_line(body.quantity, body.conversion_factor, body.unit_price, body.average_cost)
+    except DecimalInputError as exc:
+        raise HTTPException(status_code=422, detail="كمية البيع أو معامل التحويل أو السعر غير صالح.") from exc
+    return {
+        "posting_enabled": _posting_enabled(),
+        "quantity_decimal": decimal_to_text(quote["quantity"]),
+        "conversion_factor_decimal": decimal_to_text(quote["conversion_factor"]),
+        "base_quantity_decimal": decimal_to_text(quote["base_quantity"]),
+        "unit_price_decimal": decimal_to_text(quote["unit_price"]),
+        "subtotal_decimal": decimal_to_text(quote["subtotal"]),
+        "cogs_amount": None if quote["cogs_amount"] is None else decimal_to_text(quote["cogs_amount"]),
+    }
+
+
+@router.post("/decimal-sales")
+def commit_decimal_sale(body: DecimalSaleIn, user=Depends(get_current_user)):
+    from core.phase4_sales import post_fractional_sale
+
+    lines = [
+        {
+            "product_id": item.product_id,
+            "product_unit_id": item.product_unit_id,
+            "quantity": item.quantity,
+            "conversion_factor": item.conversion_factor,
+            "unit_price": item.unit_price,
+        }
+        for item in body.items
+    ]
+    session = _active_session_or_error()
+    return unwrap_posting(
+        post_fractional_sale(
+            lines,
+            body.discount,
+            body.payment_method,
+            body.posting_key,
+            get_db_path(),
+            customer_id=body.customer_id,
+            session_id=session["id"],
+        )
+    )
+
+
+@router.post("/decimal-returns")
+def commit_decimal_return(body: DecimalCustomerReturnIn, user=Depends(get_current_user)):
+    from core.phase4_sales import post_customer_return
+
+    session = _active_session_or_error()
+    lines = [{"original_sale_item_id": item.original_sale_item_id, "quantity": item.quantity} for item in body.items]
+    return unwrap_posting(
+        post_customer_return(
+            body.original_sale_id,
+            lines,
+            body.posting_key,
+            get_db_path(),
+            refund_method=body.refund_method,
+            session_id=session["id"],
+        )
+    )

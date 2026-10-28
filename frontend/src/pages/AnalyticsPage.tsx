@@ -14,6 +14,8 @@ type Overview = {
   expenses_total: number;
   operating_result: number;
   profit_margin: number;
+  unvalued_sales_count?: number;
+  unvalued_sales_subtotal?: number;
 };
 
 type Charts = {
@@ -63,7 +65,11 @@ export function AnalyticsPage() {
         <h1>التحليلات والتقارير</h1>
         <button className="btn btn-green" onClick={download}>تصدير التقرير (CSV)</button>
       </div>
-      <div className="note">تكلفة البضاعة المرتجعة تستخدم سعر تكلفة المنتج الحالي، وليس تكلفة تاريخية مخزنة وقت البيع.</div>
+      <div className="note">
+        {overview?.unvalued_sales_count === undefined
+          ? "التقرير الحالي يستخدم سعر التكلفة الحالي وكمية المخزون الصحيحة. تقرير التكلفة التاريخية العشرية غير مفعّل، وتكلفة البضاعة المرتجعة هنا ليست لقطة تاريخية."
+          : `المبيعات التاريخية بلا لقطة تكلفة: ${overview.unvalued_sales_count} فاتورة بإجمالي ${money(overview.unvalued_sales_subtotal ?? 0)}. الربح الظاهر يستخدم لقطة التكلفة ويستبعد الضريبة المحصلة.`}
+      </div>
       <div className="cards">{cards.map(([label, value]) => <div className="card" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       <div className="charts">
         <section className="panel">
