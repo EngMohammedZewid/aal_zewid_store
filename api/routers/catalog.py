@@ -150,7 +150,14 @@ def list_categories(user=Depends(get_current_user)):
 
 @router.post("/categories")
 def create_category(body: CategoryIn, user=Depends(require_manager)):
-    return unwrap(add_category(body.name.strip(), body.description.strip(), db_path=get_db_path()))
+    return unwrap(add_category(body.name.strip(), body.description.strip(), db_path=get_db_path(), code=body.code))
+
+
+@router.get("/categories/{category_id}/next-sku")
+def next_category_sku(category_id: int, user=Depends(require_manager)):
+    from core.phase6_catalog import preview_category_sku
+
+    return unwrap(preview_category_sku(category_id, get_db_path()))
 
 
 @router.get("/suppliers/options")

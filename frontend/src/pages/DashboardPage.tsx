@@ -5,6 +5,8 @@ import { useAuth } from "../auth";
 import { Modal } from "../components/Modal";
 import { money } from "../constants";
 
+type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean };
+
 type Summary = {
   total_products: number;
   inventory_value: number | null;
@@ -26,16 +28,19 @@ type SaleItem = { sku: string; product_name: string; quantity: number | null; qu
 export function DashboardPage() {
   const { user } = useAuth();
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [mode, setMode] = useState<OperationMode | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [receipt, setReceipt] = useState<{ sale: Sale; items: SaleItem[] } | null>(null);
 
   async function load() {
-    const [nextSummary, nextSales] = await Promise.all([
+    const [nextSummary, nextSales, nextMode] = await Promise.all([
       api<Summary>("/api/dashboard/summary"),
       api<Sale[]>("/api/sales/recent?limit=20"),
+      api<OperationMode>("/api/operations/mode"),
     ]);
     setSummary(nextSummary);
     setSales(nextSales);
+    setMode(nextMode);
   }
 
   useEffect(() => { load(); }, []);
@@ -55,6 +60,17 @@ export function DashboardPage() {
           <button className="btn btn-muted" onClick={load}>تحديث البيانات</button>
         </div>
       </div>
+      {mode && (
+        <p className="note" data-testid="operating-mode">
+          {mode.state === "CUTOVER_FROZEN"
+            ? "المخزون مجمّد. الكتابة القديمة متوقفة حتى يكتمل الاعتماد."
+            : mode.state === "DECIMAL_ACTIVE" && mode.decimal_posting
+              ? "الترحيل العشري يعمل."
+              : mode.state === "DECIMAL_ACTIVE"
+                ? "الترحيل العشري متوقف لأن مؤشرات التشغيل غير متوافقة."
+                : "المخزون الصحيح هو المرجع."}
+        </p>
+      )}
       {summary && (
         <div className="cards">
           <div className="card"><span>حالة الجلسة الحالية</span><strong className={summary.current_session_id ? "status-open" : "status-closed"}>{summary.current_session_id ? `جلسة #${summary.current_session_id} - ${summary.current_session_status}` : summary.current_session_status}</strong></div>

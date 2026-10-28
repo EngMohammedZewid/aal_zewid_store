@@ -753,7 +753,7 @@ class SaleTests(unittest.TestCase):
             self.assertEqual(after_refund["expected_cash_balance"], before_cash["expected_cash_balance"])
             names, quantities = get_top_selling_products_data(limit=20, db_path=self.db_path)
             self.assertIn("P4-CHEAP", names)
-            self.assertEqual(quantities[names.index("P4-CHEAP")], 8)
+            self.assertEqual(Decimal(quantities[names.index("P4-CHEAP")]), Decimal("8"))
             rows = get_combined_report_rows(db_path=self.db_path)
             refund_amounts = [Decimal(str(row["amount"])) for row in rows if row["transaction_type"] == "Return"]
             self.assertIn(Decimal("8.64"), refund_amounts)

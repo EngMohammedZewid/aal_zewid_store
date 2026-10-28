@@ -335,8 +335,8 @@ class InventoryView(tk.Frame):
                 stock = int(entries['stock_quantity'].get())
                 reorder = int(entries['reorder_level'].get())
 
-                if not sku or not name:
-                    messagebox.showwarning("بيانات غير مكتملة", "يرجى إدخال كود المنتج واسمه.")
+                if not name or (prod_obj and not sku):
+                    messagebox.showwarning("بيانات غير مكتملة", "يرجى إدخال اسم المنتج، وكود المنتج عند التعديل.")
                     return
 
                 cat_name = entries['category_id'].get()
@@ -356,15 +356,18 @@ class InventoryView(tk.Frame):
                         base_unit_name = get_internal_unit_name(unit_rows[0]["unit"].get().strip())
                     success, msg = add_product(sku, name, cat_id, cost, price, stock, reorder, sup_id, base_unit_name=base_unit_name)
                     if success:
+                        assigned_sku = msg.get("sku") if isinstance(msg, dict) else sku
                         products = get_all_products()
-                        product_obj = next((p for p in products if p['sku'] == sku), None)
+                        product_obj = next((p for p in products if p['sku'] == assigned_sku), None)
                         product_id = product_obj['id'] if product_obj else None
                     else:
                         product_id = None
 
                 if not success:
-                    messagebox.showerror("خطأ", msg)
+                    messagebox.showerror("خطأ", msg if isinstance(msg, str) else "تعذر حفظ المنتج")
                     return
+                if prod_obj and not status["legacy_stock_writes"]:
+                    messagebox.showinfo("تم الحفظ", "تم حفظ بيانات المنتج. سعر التكلفة وكمية المخزون الصحيحة لم يتغيرا. تعديل الكمية يتم بتسوية عشرية بعد الاعتماد.")
 
                 if product_id is not None:
                     seen_units = set()

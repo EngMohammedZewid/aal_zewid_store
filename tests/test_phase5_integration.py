@@ -261,7 +261,7 @@ class Phase5IntegrationTests(unittest.TestCase):
             self.assertFalse(post_stock_adjustment(self.product_id, "10", "", "phase5-no-reason", self.db_path)[0])
             names, quantities = get_top_selling_products_data(limit=5, db_path=self.db_path)
             self.assertEqual(names.count("P5-SHEET"), 1)
-            self.assertGreater(quantities[names.index("P5-SHEET")], 0)
+            self.assertGreater(Decimal(quantities[names.index("P5-SHEET")]), 0)
             overview = get_financial_overview(db_path=self.db_path)
             self.assertGreater(overview["unvalued_sales_count"], 0)
             self.assertIn("gross_profit_after_returns", overview)

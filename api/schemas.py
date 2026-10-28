@@ -11,7 +11,7 @@ class LoginIn(BaseModel):
 
 
 class ProductIn(BaseModel):
-    sku: str
+    sku: str = ""
     name: str
     category_id: Optional[int] = None
     cost_price: float
@@ -56,6 +56,7 @@ class ConversionFactorIn(BaseModel):
 class CategoryIn(BaseModel):
     name: str
     description: str = ""
+    code: Optional[str] = None
 
 
 class CustomerIn(BaseModel):

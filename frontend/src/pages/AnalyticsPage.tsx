@@ -23,7 +23,7 @@ type Overview = {
 
 type Charts = {
   daily_sales: { labels: string[]; values: number[] };
-  top_products: { labels: string[]; values: number[] };
+  top_products: { labels: string[]; values: Array<number | string> };
 };
 
 export function AnalyticsPage() {

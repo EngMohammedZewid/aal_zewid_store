@@ -345,7 +345,7 @@ export function PosPage() {
                 <tr key={line.key}>
                   <td>{line.name}</td>
                   <td>{unitLabel(line.unit_name)}</td>
-                  <td>{decimalPosting ? <input value={line.quantity_text} inputMode="decimal" onChange={(event) => { setCartPreview(null); setCart((current) => current.map((item) => item.key === line.key ? { ...item, quantity_text: event.target.value, quantity: Number(event.target.value) } : item)); }} /> : line.quantity}</td>
+                  <td>{decimalPosting ? <input aria-label="كمية السلة" value={line.quantity_text} inputMode="decimal" onChange={(event) => { setCartPreview(null); setCart((current) => current.map((item) => item.key === line.key ? { ...item, quantity_text: event.target.value, quantity: Number(event.target.value) } : item)); }} /> : line.quantity}</td>
                   <td>{money(line.unit_price)}</td>
                   <td>{money(line.quantity * line.unit_price)}</td>
                   <td>

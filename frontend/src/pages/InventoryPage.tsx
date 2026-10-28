@@ -22,7 +22,7 @@ type Product = {
   cutover_state?: string | null;
 };
 type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
-type Category = { id: number; name: string; description: string | null };
+type Category = { id: number; name: string; description: string | null; code?: string | null };
 type Supplier = { id: number; name: string };
 type UnitRow = {
   productUnitId?: number;
@@ -63,6 +63,7 @@ export function InventoryPage() {
   const [stockQty, setStockQty] = useState("0");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [catName, setCatName] = useState("");
+  const [catCode, setCatCode] = useState("");
   const [catDesc, setCatDesc] = useState("");
   const [error, setError] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
@@ -144,13 +145,15 @@ export function InventoryPage() {
       base_unit_name: editing === "new" && mode && !mode.legacy_stock_writes ? baseUnitName : undefined,
     };
     try {
+      let savedSku = payload.sku;
       if (editing === "new") {
-        await api("/api/products", { method: "POST", body: JSON.stringify(payload) });
+        const created = await api<{ sku?: string }>("/api/products", { method: "POST", body: JSON.stringify(payload) });
+        savedSku = created.sku || payload.sku;
       } else if (editing) {
         await api(`/api/products/${editing.id}`, { method: "PUT", body: JSON.stringify(payload) });
       }
-      const refreshed = await api<Product[]>(`/api/products?q=${encodeURIComponent(payload.sku)}`);
-      const saved = refreshed.find((product) => product.sku === payload.sku);
+      const refreshed = await api<Product[]>(`/api/products?q=${encodeURIComponent(savedSku)}`);
+      const saved = refreshed.find((product) => product.sku === savedSku);
       if (saved) {
         for (const unit of units) {
           await api(`/api/products/${saved.id}/units`, {
@@ -234,8 +237,9 @@ export function InventoryPage() {
 
   async function addCategory() {
     try {
-      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: catName, description: catDesc }) });
+      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: catName, description: catDesc, code: catCode.trim().toUpperCase() || null }) });
       setCatName("");
+      setCatCode("");
       setCatDesc("");
       await load();
     } catch (err) {
@@ -306,7 +310,7 @@ export function InventoryPage() {
           {savedMessage && editing === "new" && <div className="note">{savedMessage}</div>}
           <form key={productFormKey} className="form-grid" onSubmit={saveProduct}>
             {error && <div className="error">{error}</div>}
-            <label>SKU<input name="sku" defaultValue={draft?.sku || ""} required /></label>
+            <label>SKU<input name="sku" defaultValue={draft?.sku || ""} placeholder="يُولَّد من رمز التصنيف إذا تُرك فارغاً" required={editing !== "new"} /></label>
             <label>اسم المنتج<input name="name" defaultValue={draft?.name || ""} required /></label>
             <label>التصنيف
               <select name="category_id" defaultValue={draft?.category_id || ""}>
@@ -369,8 +373,9 @@ export function InventoryPage() {
 
       {categoriesOpen && (
         <Modal title="تصنيفات المنتجات" onClose={() => setCategoriesOpen(false)}>
-          <table><thead><tr><th>الاسم</th><th>الوصف</th></tr></thead><tbody>{categories.map((category) => <tr key={category.id}><td>{category.name}</td><td>{category.description || "—"}</td></tr>)}</tbody></table>
+          <table><thead><tr><th>الرمز</th><th>الاسم</th><th>الوصف</th></tr></thead><tbody>{categories.map((category) => <tr key={category.id}><td>{category.code || "—"}</td><td>{category.name}</td><td>{category.description || "—"}</td></tr>)}</tbody></table>
           <div className="form-grid" style={{ marginTop: 12 }}>
+            <input placeholder="رمز التصنيف" value={catCode} onChange={(event) => setCatCode(event.target.value.toUpperCase())} />
             <input placeholder="اسم التصنيف" value={catName} onChange={(event) => setCatName(event.target.value)} />
             <input placeholder="الوصف" value={catDesc} onChange={(event) => setCatDesc(event.target.value)} />
             <button className="btn btn-primary" onClick={addCategory}>إضافة التصنيف</button>

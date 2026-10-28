@@ -1003,8 +1003,10 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
         apply_phase4(cursor)
         apply_cutover_control(cursor)
         from core.phase5_operations import apply_phase5
+        from core.phase6_catalog import apply_phase6
 
         apply_phase5(cursor)
+        apply_phase6(cursor)
 
     _create_indexes(cursor)
 
@@ -1076,8 +1078,10 @@ def reset_db(db_path=DEFAULT_DB_PATH):
     if not is_production_database(db_path):
         apply_phase1(cursor)
         from core.phase5_operations import apply_phase5
+        from core.phase6_catalog import apply_phase6
 
         apply_phase5(cursor)
+        apply_phase6(cursor)
     _create_indexes(cursor)
     cursor.execute("PRAGMA foreign_keys = ON")
     conn.commit()
@@ -1273,8 +1277,16 @@ def add_product(sku, name, category_id, cost_price, selling_price, stock_quantit
         if blocked is not None and not base_name:
             conn.rollback()
             return False, "الوحدة الأساسية مطلوبة عند إنشاء منتج بعد بدء التحويل."
+        sku_text = str(sku or "").strip()
+        if not sku_text:
+            from core.phase6_catalog import allocate_category_sku
+
+            sku_text, sku_error = allocate_category_sku(cursor, category_id)
+            if sku_error is not None:
+                conn.rollback()
+                return False, sku_error
         columns = "sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id"
-        values = [sku, name, category_id, round_amount(cost_price), round_amount(selling_price), requested_stock, reorder_level, supplier_id]
+        values = [sku_text, name, category_id, round_amount(cost_price), round_amount(selling_price), requested_stock, reorder_level, supplier_id]
         if _column_exists(cursor, "products", "inventory_origin"):
             from core.decimals import quantity_to_storage
             from core.phase5_operations import ORIGIN_LEGACY, ORIGIN_POST_CUTOVER
@@ -1301,7 +1313,7 @@ def add_product(sku, name, category_id, cost_price, selling_price, stock_quantit
             conn.rollback()
             return False, unit_message
         conn.commit()
-        return True, "تمت إضافة المنتج بنجاح!"
+        return True, {"message": "تمت إضافة المنتج بنجاح!", "sku": sku_text, "id": product_id}
     except sqlite3.IntegrityError:
         return False, "خطأ: كود المنتج (SKU) مسجل مسبقاً."
     except Exception:
@@ -1462,15 +1474,25 @@ def get_all_categories(db_path=DEFAULT_DB_PATH):
     return [dict(row) for row in rows]
 
 
-def add_category(name, description, db_path=DEFAULT_DB_PATH):
+def add_category(name, description, db_path=DEFAULT_DB_PATH, code=None):
+    from core.phase6_catalog import normalize_category_code
+
+    stored_code = None
+    if code not in (None, ""):
+        stored_code = normalize_category_code(code)
+        if stored_code is None:
+            return False, "رمز التصنيف يجب أن يكون حروفاً إنجليزية من 1 إلى 10."
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (name, description))
+        if stored_code is not None and _column_exists(cursor, "categories", "code"):
+            cursor.execute("INSERT INTO categories (code, name, description) VALUES (?, ?, ?)", (stored_code, name, description))
+        else:
+            cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (name, description))
         conn.commit()
-        return True, "تمت إضافة التصنيف بنجاح."
+        return True, {"message": "تمت إضافة التصنيف بنجاح.", "code": stored_code}
     except sqlite3.IntegrityError:
-        return False, "هذا التصنيف موجود مسبقاً."
+        return False, "هذا التصنيف أو رمزه موجود مسبقاً."
     finally:
         conn.close()
 
@@ -2696,7 +2718,9 @@ def get_top_selling_products_data(limit=5, db_path=DEFAULT_DB_PATH):
         ((name, quantity) for name, quantity in totals.values() if quantity > 0),
         key=lambda item: (-item[1], item[0]),
     )[:limit]
-    return [name for name, _quantity in ranked], [float(quantity) for _name, quantity in ranked]
+    from core.decimals import decimal_to_text
+
+    return [name for name, _quantity in ranked], [decimal_to_text(quantity) for _name, quantity in ranked]
 
 
 def _legacy_base_quantity(quantity, base_quantity, pieces_per_unit):
