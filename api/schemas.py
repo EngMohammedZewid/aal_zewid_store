@@ -295,3 +295,36 @@ class UserUpdate(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
     password: Optional[str] = None
+
+
+class ConfigurationLineIn(BaseModel):
+    product_unit_id: int
+    conversion_factor: Optional[str] = None
+    selling_price: Optional[str] = None
+    is_purchase_unit: bool = False
+    conversion_confirmed: bool = False
+
+
+class ConfigurationDraftIn(BaseModel):
+    base_unit_id: Optional[int] = None
+    physical_count_quantity: Optional[str] = None
+    physical_count_unit_id: Optional[int] = None
+    opening_cost: Optional[str] = None
+    zero_count_authorized: bool = False
+    zero_cost_authorized: bool = False
+    notes: Optional[str] = None
+    prepared_by: Optional[str] = None
+    lines: List[ConfigurationLineIn] = []
+
+
+class SellingPriceLineIn(BaseModel):
+    product_unit_id: int
+    selling_price: str
+
+
+class SellingPricesIn(BaseModel):
+    prices: List[SellingPriceLineIn]
+
+
+class ConfigurationNameIn(BaseModel):
+    name: str

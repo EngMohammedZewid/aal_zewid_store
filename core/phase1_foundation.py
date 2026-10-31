@@ -155,6 +155,27 @@ def is_production_database(db_path):
     return Path(db_path).expanduser().resolve() == production_database_path()
 
 
+def migration_target_refused(db_path):
+    """Refuse store.db and any other database file kept inside the repository.
+
+    Renaming store.db inside the project does not make it a migration target.
+    Copies used for rehearsal must live outside this directory.
+    """
+    if is_production_database(db_path):
+        return True
+    if not db_path:
+        return False
+    resolved = Path(db_path).expanduser().resolve()
+    if resolved.suffix.lower() != ".db":
+        return False
+    root = production_database_path().parent
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
 def _connect(db_path):
     connection = sqlite3.connect(db_path, timeout=30)
     connection.row_factory = sqlite3.Row
@@ -242,9 +263,9 @@ def rollback_phase1(cursor):
 
 
 def migrate_database(db_path):
-    if is_production_database(db_path):
+    if migration_target_refused(db_path):
         raise ProductionMigrationBlocked(
-            f"Refusing to migrate the production database: {production_database_path()}"
+            f"Refusing to migrate a repository database: {production_database_path()}"
         )
     connection = _connect(db_path)
     try:
@@ -260,9 +281,9 @@ def migrate_database(db_path):
 
 
 def rollback_database(db_path):
-    if is_production_database(db_path):
+    if migration_target_refused(db_path):
         raise ProductionMigrationBlocked(
-            f"Refusing to roll back the production database: {production_database_path()}"
+            f"Refusing to roll back a repository database: {production_database_path()}"
         )
     connection = _connect(db_path)
     try:

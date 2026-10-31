@@ -35,10 +35,10 @@ def apply_phase6(cursor):
 
 def migrate_phase6(db_path):
     """Apply migration 25. Production is refused before the file is opened."""
-    from core.phase1_foundation import ProductionMigrationBlocked, is_production_database
+    from core.phase1_foundation import ProductionMigrationBlocked, migration_target_refused
 
-    if is_production_database(db_path):
-        raise ProductionMigrationBlocked("Refusing to migrate the production database for category codes.")
+    if migration_target_refused(db_path):
+        raise ProductionMigrationBlocked("Refusing to migrate a repository database for category codes.")
     from core.db import get_connection
 
     connection = get_connection(db_path)

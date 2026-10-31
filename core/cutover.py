@@ -78,11 +78,11 @@ def apply_cutover_control(cursor):
 
 
 def migrate_cutover_control(db_path):
-    """Apply the cutover migration. Production is refused before the file is opened."""
-    if is_production_database(db_path):
-        from core.phase1_foundation import ProductionMigrationBlocked
+    """Apply the cutover migration. A repository database is refused before the file is opened."""
+    from core.phase1_foundation import ProductionMigrationBlocked, migration_target_refused
 
-        raise ProductionMigrationBlocked("Refusing to migrate the production database for cutover control.")
+    if migration_target_refused(db_path):
+        raise ProductionMigrationBlocked("Refusing to migrate a repository database for cutover control.")
     from core.db import get_connection
 
     connection = get_connection(db_path)

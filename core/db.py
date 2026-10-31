@@ -12,7 +12,7 @@ from core.decimals import (
     calculated_unit_cost,
     decimal_to_text,
 )
-from core.phase1_foundation import apply_phase1, is_production_database
+from core.phase1_foundation import apply_phase1, is_production_database, migration_target_refused
 from core.phase3_purchasing import apply_phase3
 from core.cutover import apply_cutover_control
 from core.phase4_sales import apply_phase4
@@ -997,7 +997,7 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
         cursor.execute("ALTER TABLE expenses ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _record_migration(cursor, 17, "Added expenses.user_id")
 
-    if not is_production_database(db_path):
+    if not is_production_database(db_path) and not migration_target_refused(db_path):
         apply_phase1(cursor)
         apply_phase3(cursor)
         apply_phase4(cursor)
@@ -1007,6 +1007,9 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
 
         apply_phase5(cursor)
         apply_phase6(cursor)
+        from core.phase8_configuration import apply_phase8
+
+        apply_phase8(cursor)
 
     _create_indexes(cursor)
 
@@ -1051,6 +1054,9 @@ def reset_db(db_path=DEFAULT_DB_PATH):
     cursor.execute("PRAGMA foreign_keys = OFF")
     cursor.executescript(
         """
+        DROP TABLE IF EXISTS inventory_configuration_events;
+        DROP TABLE IF EXISTS inventory_configuration_unit_lines;
+        DROP TABLE IF EXISTS inventory_configuration_revisions;
         DROP TABLE IF EXISTS purchase_returns;
         DROP TABLE IF EXISTS inventory_adjustments;
         DROP TABLE IF EXISTS opening_balances;
@@ -1075,13 +1081,16 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         """
     )
     _create_schema(cursor)
-    if not is_production_database(db_path):
+    if not is_production_database(db_path) and not migration_target_refused(db_path):
         apply_phase1(cursor)
         from core.phase5_operations import apply_phase5
         from core.phase6_catalog import apply_phase6
 
         apply_phase5(cursor)
         apply_phase6(cursor)
+        from core.phase8_configuration import apply_phase8
+
+        apply_phase8(cursor)
     _create_indexes(cursor)
     cursor.execute("PRAGMA foreign_keys = ON")
     conn.commit()

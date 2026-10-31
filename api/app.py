@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.deps import get_db_path
-from api.routers import analytics, auth, catalog, customers, dashboard, operations, pos, suppliers, users
+from api.routers import analytics, auth, catalog, configuration, customers, dashboard, operations, pos, suppliers, users
 from api.security import allowed_origins, api_docs_enabled, assert_production_cookie_policy, origin_allowed
 from core.auth import COOKIE_NAME, get_user_by_token, production_mode, seed_default_users
 from core.db import init_db
@@ -60,6 +60,7 @@ def create_app():
     app.include_router(auth.router)
     app.include_router(dashboard.router)
     app.include_router(catalog.router)
+    app.include_router(configuration.router)
     app.include_router(customers.router)
     app.include_router(suppliers.router)
     app.include_router(operations.router)

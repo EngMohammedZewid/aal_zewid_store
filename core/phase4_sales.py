@@ -188,11 +188,11 @@ def apply_phase4(cursor):
 
 
 def migrate_phase4(db_path):
-    """Apply migration 22. The production database is refused before it is opened."""
-    if is_production_database(db_path):
-        from core.phase1_foundation import ProductionMigrationBlocked
+    """Apply migration 22. A repository database is refused before it is opened."""
+    from core.phase1_foundation import ProductionMigrationBlocked, migration_target_refused
 
-        raise ProductionMigrationBlocked("Refusing to migrate the production database for Phase 4.")
+    if migration_target_refused(db_path):
+        raise ProductionMigrationBlocked("Refusing to migrate a repository database for Phase 4.")
     from core.db import get_connection
 
     connection = get_connection(db_path)

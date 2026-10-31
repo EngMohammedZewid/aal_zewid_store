@@ -22,7 +22,7 @@ def unwrap(result):
     if not success:
         detail = payload if isinstance(payload, str) else "حدث خطأ"
         raise HTTPException(status_code=400, detail=detail)
-    if isinstance(payload, dict):
+    if isinstance(payload, (dict, list)):
         return payload
     if isinstance(payload, int):
         return {"ok": True, "id": payload}

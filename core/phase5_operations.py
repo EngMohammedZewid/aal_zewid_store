@@ -410,10 +410,10 @@ def apply_phase5(cursor):
 
 def migrate_phase5(db_path):
     """Apply migration 24. Production is refused before the file is opened."""
-    from core.phase1_foundation import ProductionMigrationBlocked, is_production_database
+    from core.phase1_foundation import ProductionMigrationBlocked, migration_target_refused
 
-    if is_production_database(db_path):
-        raise ProductionMigrationBlocked("Refusing to migrate the production database for inventory origin.")
+    if migration_target_refused(db_path):
+        raise ProductionMigrationBlocked("Refusing to migrate a repository database for inventory origin.")
     from core.db import get_connection
 
     connection = get_connection(db_path)
