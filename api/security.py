@@ -27,6 +27,11 @@ def assert_production_cookie_policy():
 
 
 def allowed_origins():
+    local_origin = os.environ.get("STORE_LOCAL_ORIGIN", "").strip()
+    if local_origin:
+        if local_origin == "*":
+            raise SecurityConfigError("STORE_LOCAL_ORIGIN cannot be a wildcard while cookies are used.")
+        return [local_origin]
     origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
     for item in os.environ.get("STORE_CORS_ORIGINS", "").split(","):
         origin = item.strip()

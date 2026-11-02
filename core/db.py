@@ -820,6 +820,18 @@ def _backup_database_if_needed(db_path):
     return backup_name
 
 
+def phase_migrations_enabled(db_path):
+    """Versions 19-26 stay off for the production file and the local production runtime.
+
+    Ordinary tests still receive those versions on an isolated database. The
+    local production process sets STORE_RUNTIME=local-production so startup
+    cannot apply them.
+    """
+    if os.environ.get("STORE_RUNTIME") == "local-production":
+        return False
+    return not is_production_database(db_path) and not migration_target_refused(db_path)
+
+
 def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
     if not _table_exists(cursor, "units"):
         cursor.execute(
@@ -997,7 +1009,7 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
         cursor.execute("ALTER TABLE expenses ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _record_migration(cursor, 17, "Added expenses.user_id")
 
-    if not is_production_database(db_path) and not migration_target_refused(db_path):
+    if phase_migrations_enabled(db_path):
         apply_phase1(cursor)
         apply_phase3(cursor)
         apply_phase4(cursor)
@@ -1081,7 +1093,7 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         """
     )
     _create_schema(cursor)
-    if not is_production_database(db_path) and not migration_target_refused(db_path):
+    if phase_migrations_enabled(db_path):
         apply_phase1(cursor)
         from core.phase5_operations import apply_phase5
         from core.phase6_catalog import apply_phase6
