@@ -6,3 +6,13 @@ __pycache__/
 *.pyo
 *.runtime.json
 *.runtime.lock
+
+# Local databases and backups
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Generated reports and test output
+exports/
+frontend/test-results/
