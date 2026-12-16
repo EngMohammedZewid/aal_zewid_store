@@ -1,6 +1,7 @@
 import csv
 import io
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import Response
@@ -16,13 +17,30 @@ def overview(user=Depends(require_manager)):
     return get_financial_overview(db_path=get_db_path())
 
 
+@router.get("/decimal-overview")
+def decimal_overview(user=Depends(require_manager)):
+    """Development report. Production and disabled posting return before any calculation."""
+    from core.phase1_foundation import is_production_database
+    from core.phase4_sales import _posting_enabled, decimal_financial_report
+
+    if is_production_database(get_db_path()) or not _posting_enabled():
+        return {"enabled": False}
+    success, payload = decimal_financial_report(get_db_path())
+    if not success:
+        return {"enabled": False, "detail": payload}
+    payload["enabled"] = True
+    return payload
+
+
 @router.get("/charts")
 def charts(user=Depends(require_manager)):
+    from core.phase5_operations import sales_amount_basis
+
     days, revenues = get_sales_chart_data(db_path=get_db_path())
     names, quantities = get_top_selling_products_data(db_path=get_db_path())
     return {
-        "daily_sales": {"labels": days, "values": revenues},
-        "top_products": {"labels": names, "values": quantities},
+        "daily_sales": {"labels": days, "values": revenues, "amount_basis": sales_amount_basis(get_db_path())},
+        "top_products": {"labels": names, "values": quantities, "quantity_basis": "base_unit"},
     }
 
 
@@ -54,7 +72,7 @@ def export_csv(user=Depends(require_manager)):
                 row["session_id"] or "",
                 row["transaction_date"],
                 row["subject_name"],
-                f"{row['amount']:.2f}",
+                f"{Decimal(str(row['amount'] or 0)).quantize(Decimal('0.01')):.2f}",
                 row["payment_method"],
                 row["category"] or "",
                 row["notes"] or "",

@@ -623,6 +623,13 @@ class POSView(tk.Frame):
         self.lbl_total.config(text=f"{total:,.2f}")
 
     def _complete_checkout(self):
+        from core.phase5_operations import operational_status
+
+        status = operational_status()
+        if not status["legacy_stock_writes"]:
+            messagebox.showerror("البيع متوقف", "نقطة البيع المكتبية تعمل على المخزون الصحيح فقط. البيع متوقف أثناء التجميد وبعد اعتماد الرصيد العشري.")
+            self.btn_checkout.config(state="disabled")
+            return
         if not self.active_session:
             messagebox.showwarning("جلسة الكاشير", "لا توجد جلسة كاشير مفتوحة")
             return

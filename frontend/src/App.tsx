@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { CustomersPage } from "./pages/CustomersPage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { InventoryConfigurationPage } from "./pages/InventoryConfigurationPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PosPage } from "./pages/PosPage";
@@ -27,6 +28,7 @@ export function App() {
       <Route path="/" element={<Guard><DashboardPage /></Guard>} />
       <Route path="/pos" element={<Guard><PosPage /></Guard>} />
       <Route path="/inventory" element={<Guard manager><InventoryPage /></Guard>} />
+      <Route path="/inventory/configuration" element={<Guard manager><InventoryConfigurationPage /></Guard>} />
       <Route path="/suppliers" element={<Guard manager><SuppliersPage /></Guard>} />
       <Route path="/customers" element={<Guard manager><CustomersPage /></Guard>} />
       <Route path="/analytics" element={<Guard manager><AnalyticsPage /></Guard>} />

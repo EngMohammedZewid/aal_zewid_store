@@ -1,10 +1,8 @@
 """Local login for the web app.
 
-First-run accounts are created only when the users table is empty:
-- username ``manager`` / password from STORE_MANAGER_PASSWORD (default ``manager123``)
-- username ``cashier`` / password from STORE_CASHIER_PASSWORD (default ``cashier123``)
-
-Change these passwords after the first login. They are for a single local store.
+The first two accounts are created only when the users table is empty, and only
+from STORE_MANAGER_PASSWORD and STORE_CASHIER_PASSWORD. There is no built-in
+password. Existing accounts are left unchanged.
 """
 
 import hashlib
@@ -17,11 +15,62 @@ from core.db import TIMESTAMP_FORMAT, _now_str, get_connection
 
 DEFAULT_MANAGER_USERNAME = "manager"
 DEFAULT_CASHIER_USERNAME = "cashier"
-DEFAULT_MANAGER_PASSWORD = "manager123"
-DEFAULT_CASHIER_PASSWORD = "cashier123"
+PUBLISHED_PASSWORDS = frozenset({"manager123", "cashier123"})
+STAGING_FIXTURE_PASSWORDS = frozenset({"staging-manager-pass", "staging-cashier-pass"})
 SESSION_HOURS = 12
 PBKDF2_ITERATIONS = 260000
 COOKIE_NAME = "store_session"
+PRODUCTION_PASSWORD_LENGTH = 12
+
+
+class AccountProvisioningError(RuntimeError):
+    """Startup cannot create accounts safely."""
+
+
+def production_mode():
+    return os.environ.get("STORE_ENV", "").strip().lower() == "production"
+
+
+def _minimum_password_length():
+    return PRODUCTION_PASSWORD_LENGTH if production_mode() else 4
+
+
+def _production_password_rejected(password):
+    if not production_mode():
+        return False
+    return password in (PUBLISHED_PASSWORDS | STAGING_FIXTURE_PASSWORDS)
+
+
+def _explicit_password(name):
+    if name not in os.environ:
+        return None
+    value = os.environ.get(name) or ""
+    if not value.strip():
+        return None
+    return value
+
+
+def validate_bootstrap_passwords():
+    """Return the two explicit bootstrap passwords, or refuse to invent any."""
+    manager_password = _explicit_password("STORE_MANAGER_PASSWORD")
+    cashier_password = _explicit_password("STORE_CASHIER_PASSWORD")
+    if manager_password is None or cashier_password is None:
+        raise AccountProvisioningError(
+            "STORE_MANAGER_PASSWORD and STORE_CASHIER_PASSWORD must be set before the first accounts are created."
+        )
+    if production_mode():
+        forbidden = PUBLISHED_PASSWORDS | STAGING_FIXTURE_PASSWORDS
+        if (
+            manager_password in forbidden
+            or cashier_password in forbidden
+            or manager_password == cashier_password
+            or len(manager_password) < PRODUCTION_PASSWORD_LENGTH
+            or len(cashier_password) < PRODUCTION_PASSWORD_LENGTH
+        ):
+            raise AccountProvisioningError(
+                "Production passwords must be unique, at least 12 characters, and must not be a published or staging password."
+            )
+    return manager_password, cashier_password
 
 
 def hash_password(password):
@@ -54,26 +103,30 @@ def _public_user(row):
 
 
 def seed_default_users(db_path):
-    """Insert the two local accounts when no users exist yet."""
+    """Insert the two local accounts when no users exist yet.
+
+    A database that already has users is returned untouched. Missing passwords
+    raise before any account row is inserted.
+    """
     conn = get_connection(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM users")
-    if cursor.fetchone()[0] > 0:
+    try:
+        cursor.execute("SELECT COUNT(*) FROM users")
+        if cursor.fetchone()[0] > 0:
+            return
+        manager_password, cashier_password = validate_bootstrap_passwords()
+        now = _now_str()
+        cursor.execute(
+            "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'manager', 1, ?)",
+            (DEFAULT_MANAGER_USERNAME, hash_password(manager_password), now),
+        )
+        cursor.execute(
+            "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'cashier', 1, ?)",
+            (DEFAULT_CASHIER_USERNAME, hash_password(cashier_password), now),
+        )
+        conn.commit()
+    finally:
         conn.close()
-        return
-    now = _now_str()
-    manager_password = os.environ.get("STORE_MANAGER_PASSWORD", DEFAULT_MANAGER_PASSWORD)
-    cashier_password = os.environ.get("STORE_CASHIER_PASSWORD", DEFAULT_CASHIER_PASSWORD)
-    cursor.execute(
-        "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'manager', 1, ?)",
-        (DEFAULT_MANAGER_USERNAME, hash_password(manager_password), now),
-    )
-    cursor.execute(
-        "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'cashier', 1, ?)",
-        (DEFAULT_CASHIER_USERNAME, hash_password(cashier_password), now),
-    )
-    conn.commit()
-    conn.close()
 
 
 def authenticate(username, password, db_path):
@@ -93,12 +146,14 @@ def authenticate(username, password, db_path):
 
 def create_session(user_id, db_path):
     token = secrets.token_urlsafe(32)
+    now = _now_str()
     expires_at = (datetime.now() + timedelta(hours=SESSION_HOURS)).strftime(TIMESTAMP_FORMAT)
     conn = get_connection(db_path)
     cursor = conn.cursor()
+    cursor.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now,))
     cursor.execute(
         "INSERT INTO auth_sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, expires_at, _now_str()),
+        (token, user_id, expires_at, now),
     )
     conn.commit()
     conn.close()
@@ -134,6 +189,17 @@ def delete_session(token, db_path):
     conn.close()
 
 
+def delete_user_sessions(user_id, db_path, existing_cursor=None):
+    if existing_cursor is not None:
+        existing_cursor.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        return
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+
+
 def list_users(db_path):
     conn = get_connection(db_path)
     cursor = conn.cursor()
@@ -161,7 +227,7 @@ def create_user(username, password, role, db_path):
         return False, "الدور يجب أن يكون مديراً أو كاشير"
     if len(username) < 3:
         return False, "اسم المستخدم قصير جداً"
-    if len(password) < 4:
+    if len(password) < _minimum_password_length() or _production_password_rejected(password):
         return False, "كلمة المرور قصيرة جداً"
     conn = get_connection(db_path)
     cursor = conn.cursor()
@@ -192,7 +258,7 @@ def update_user(user_id, db_path, role=None, is_active=None, password=None):
         next_active = row["is_active"] if is_active is None else (1 if is_active else 0)
         if next_role not in {"manager", "cashier"}:
             return False, "الدور يجب أن يكون مديراً أو كاشير"
-        if password is not None and password != "" and len(password) < 4:
+        if password is not None and password != "" and (len(password) < _minimum_password_length() or _production_password_rejected(password)):
             return False, "كلمة المرور قصيرة جداً"
         loses_manager = row["role"] == "manager" and row["is_active"] and (next_role != "manager" or not next_active)
         if loses_manager and _active_manager_count(cursor, exclude_user_id=user_id) == 0:
@@ -203,6 +269,7 @@ def update_user(user_id, db_path, role=None, is_active=None, password=None):
         )
         if password:
             cursor.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), user_id))
+            delete_user_sessions(user_id, db_path, existing_cursor=cursor)
         conn.commit()
         return True, "تم تحديث المستخدم"
     except Exception:

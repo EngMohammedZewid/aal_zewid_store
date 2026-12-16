@@ -4,6 +4,19 @@ import sqlite3
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from core.decimals import (
+    FRACTIONAL_POSTING_ENABLED,
+    WEIGHTED_AVERAGE_COST_ENABLED,
+    DecimalInputError,
+    accept_quantity,
+    calculated_unit_cost,
+    decimal_to_text,
+)
+from core.phase1_foundation import apply_phase1, is_production_database, migration_target_refused
+from core.phase3_purchasing import apply_phase3
+from core.cutover import apply_cutover_control
+from core.phase4_sales import apply_phase4
+
 DEFAULT_DB_PATH = "store.db"
 TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 TAX_RATE = Decimal("0.08")
@@ -139,7 +152,7 @@ def _get_or_create_unit(cursor, unit_name):
     return cursor.lastrowid
 
 
-def ensure_product_unit(product_id, unit_name, pieces_per_unit, cost_price=None, selling_price=None, is_default=False, is_active=True, db_path=DEFAULT_DB_PATH):
+def ensure_product_unit(product_id, unit_name, pieces_per_unit, cost_price=None, selling_price=None, is_default=False, is_active=True, db_path=DEFAULT_DB_PATH, existing_connection=None):
     try:
         pieces_per_unit = float(pieces_per_unit)
     except (TypeError, ValueError):
@@ -147,7 +160,8 @@ def ensure_product_unit(product_id, unit_name, pieces_per_unit, cost_price=None,
     if pieces_per_unit <= 0:
         return False, "يجب أن يكون عدد القطع داخل الوحدة أكبر من صفر"
 
-    conn = get_connection(db_path)
+    owns_connection = existing_connection is None
+    conn = existing_connection or get_connection(db_path)
     cursor = conn.cursor()
     try:
         cursor.execute("SELECT id, cost_price, selling_price FROM products WHERE id=?", (product_id,))
@@ -194,13 +208,16 @@ def ensure_product_unit(product_id, unit_name, pieces_per_unit, cost_price=None,
         if is_default:
             cursor.execute("UPDATE product_units SET is_default = 0 WHERE product_id=? AND id != ?", (product_id, cursor.lastrowid if row is None else row["id"]))
 
-        conn.commit()
+        if owns_connection:
+            conn.commit()
         return True, "تم حفظ الوحدة بنجاح"
     except Exception:
-        conn.rollback()
+        if owns_connection:
+            conn.rollback()
         return False, "حدث خطأ أثناء حفظ الوحدة"
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
 
 def get_product_units(product_id, db_path=DEFAULT_DB_PATH):
@@ -274,6 +291,158 @@ def get_unit_price(product_id, unit_id, db_path=DEFAULT_DB_PATH):
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def _phase1_column_ready(cursor, table_name, column_name):
+    return _table_exists(cursor, table_name) and _column_exists(cursor, table_name, column_name)
+
+
+def set_product_base_unit(product_id, unit_name, db_path=DEFAULT_DB_PATH):
+    """Assign one product's base unit without changing stock, price, or cost.
+
+    A posted opening, receipt, sale, return, adjustment, or nonzero decimal
+    quantity makes the base unit permanent. Historical snapshots are not rewritten.
+    """
+    unit_name = (unit_name or "").strip()
+    if not unit_name:
+        return False, "يرجى اختيار الوحدة الأساسية."
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        if not _phase1_column_ready(cursor, "products", "base_unit_id"):
+            conn.rollback()
+            return False, "إعداد الوحدة الأساسية غير متاح في قاعدة البيانات هذه."
+        cursor.execute(
+            "SELECT id, base_unit_id, stock_quantity_decimal FROM products WHERE id=?",
+            (product_id,),
+        )
+        product = cursor.fetchone()
+        if product is None:
+            conn.rollback()
+            return False, "المنتج غير موجود"
+        unit_id = _get_or_create_unit(cursor, unit_name)
+        if product["base_unit_id"] == unit_id:
+            conn.rollback()
+            return True, {"product_id": product_id, "base_unit_id": unit_id, "base_unit_name": unit_name, "idempotent": True}
+        if _base_unit_is_locked(cursor, product):
+            conn.rollback()
+            return False, "لا يمكن تغيير الوحدة الأساسية بعد ترحيل مخزون أو حركة مالية. التصحيح يحتاج إجراء تسوية منفصل."
+        cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS ?", (unit_id, product_id, product["base_unit_id"]))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return False, "تعذر حفظ الوحدة الأساسية."
+        conn.commit()
+        return True, {"product_id": product_id, "base_unit_id": unit_id, "base_unit_name": unit_name, "idempotent": False}
+    except Exception:
+        conn.rollback()
+        return False, "تعذر حفظ الوحدة الأساسية."
+    finally:
+        conn.close()
+
+
+def set_unit_conversion_factor(product_unit_id, conversion_factor, db_path=DEFAULT_DB_PATH):
+    """Store a decimal conversion without changing the legacy conversion or costs."""
+    try:
+        parsed = accept_quantity(conversion_factor)
+    except DecimalInputError:
+        return False, "معامل التحويل غير صالح أو يتجاوز 4 خانات عشرية."
+    if parsed <= 0:
+        return False, "معامل التحويل يجب أن يكون أكبر من صفر."
+    stored = decimal_to_text(parsed)
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        if not _phase1_column_ready(cursor, "product_units", "conversion_factor_decimal"):
+            return False, "إعداد التحويل العشري غير متاح في قاعدة البيانات هذه."
+        cursor.execute("SELECT id FROM product_units WHERE id=?", (product_unit_id,))
+        if cursor.fetchone() is None:
+            return False, "وحدة المنتج غير موجودة"
+        cursor.execute(
+            "UPDATE product_units SET conversion_factor_decimal=? WHERE id=?",
+            (stored, product_unit_id),
+        )
+        conn.commit()
+        return True, {"product_unit_id": product_unit_id, "conversion_factor": stored}
+    except Exception:
+        conn.rollback()
+        return False, "تعذر حفظ معامل التحويل."
+    finally:
+        conn.close()
+
+
+def get_unit_configuration(product_id, db_path=DEFAULT_DB_PATH):
+    """Return base-unit configuration. Does not create units or assign defaults."""
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, cost_price, selling_price, stock_quantity FROM products WHERE id=?", (product_id,))
+    product = cursor.fetchone()
+    if product is None:
+        conn.close()
+        return False, "المنتج غير موجود"
+    has_base_unit = _phase1_column_ready(cursor, "products", "base_unit_id")
+    has_average_cost = _phase1_column_ready(cursor, "products", "average_cost")
+    has_conversion = _phase1_column_ready(cursor, "product_units", "conversion_factor_decimal")
+    base_unit_id = None
+    base_unit_name = None
+    average_cost = None
+    if has_base_unit or has_average_cost:
+        columns = []
+        if has_base_unit:
+            columns.append("base_unit_id")
+        if has_average_cost:
+            columns.append("average_cost")
+        cursor.execute(f"SELECT {', '.join(columns)} FROM products WHERE id=?", (product_id,))
+        extra = cursor.fetchone()
+        if has_base_unit:
+            base_unit_id = extra["base_unit_id"]
+        if has_average_cost:
+            average_cost = extra["average_cost"]
+    if base_unit_id is not None:
+        cursor.execute("SELECT name FROM units WHERE id=?", (base_unit_id,))
+        unit_row = cursor.fetchone()
+        base_unit_name = unit_row["name"] if unit_row else None
+    conversion_sql = "pu.conversion_factor_decimal" if has_conversion else "NULL"
+    cursor.execute(
+        f"""
+        SELECT pu.id, pu.pieces_per_unit, pu.cost_price, pu.selling_price, pu.is_default,
+               u.name AS unit_name, {conversion_sql} AS conversion_factor
+        FROM product_units pu
+        JOIN units u ON u.id = pu.unit_id
+        WHERE pu.product_id = ? AND pu.is_active = 1
+        ORDER BY pu.is_default DESC, pu.id ASC
+        """,
+        (product_id,),
+    )
+    units = []
+    for row in cursor.fetchall():
+        conversion = row["conversion_factor"]
+        cost = calculated_unit_cost(average_cost, conversion)
+        units.append(
+            {
+                "id": row["id"],
+                "unit_name": row["unit_name"],
+                "legacy_conversion": row["pieces_per_unit"],
+                "legacy_unit_cost": row["cost_price"],
+                "selling_price": row["selling_price"],
+                "is_default": row["is_default"],
+                "conversion_factor": conversion,
+                "calculated_unit_cost": decimal_to_text(cost) if cost is not None else None,
+                "costing_verified": cost is not None,
+            }
+        )
+    conn.close()
+    return True, {
+        "product_id": product["id"],
+        "stock_quantity": product["stock_quantity"],
+        "cost_price": product["cost_price"],
+        "selling_price": product["selling_price"],
+        "base_unit_id": base_unit_id,
+        "base_unit_name": base_unit_name,
+        "fractional_posting_enabled": FRACTIONAL_POSTING_ENABLED,
+        "weighted_average_cost_enabled": WEIGHTED_AVERAGE_COST_ENABLED,
+        "units": units,
+    }
 
 
 def _seed_default_product_units(cursor):
@@ -651,7 +820,19 @@ def _backup_database_if_needed(db_path):
     return backup_name
 
 
-def _run_migrations(cursor):
+def phase_migrations_enabled(db_path):
+    """Versions 19-26 stay off for the production file and the local production runtime.
+
+    Ordinary tests still receive those versions on an isolated database. The
+    local production process sets STORE_RUNTIME=local-production so startup
+    cannot apply them.
+    """
+    if os.environ.get("STORE_RUNTIME") == "local-production":
+        return False
+    return not is_production_database(db_path) and not migration_target_refused(db_path)
+
+
+def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
     if not _table_exists(cursor, "units"):
         cursor.execute(
             """
@@ -828,6 +1009,20 @@ def _run_migrations(cursor):
         cursor.execute("ALTER TABLE expenses ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _record_migration(cursor, 17, "Added expenses.user_id")
 
+    if phase_migrations_enabled(db_path):
+        apply_phase1(cursor)
+        apply_phase3(cursor)
+        apply_phase4(cursor)
+        apply_cutover_control(cursor)
+        from core.phase5_operations import apply_phase5
+        from core.phase6_catalog import apply_phase6
+
+        apply_phase5(cursor)
+        apply_phase6(cursor)
+        from core.phase8_configuration import apply_phase8
+
+        apply_phase8(cursor)
+
     _create_indexes(cursor)
 
 
@@ -848,7 +1043,7 @@ def init_db(db_path=DEFAULT_DB_PATH, seed_sample_data=True):
     try:
         cursor = conn.cursor()
         _create_schema(cursor)
-        _run_migrations(cursor)
+        _run_migrations(cursor, db_path)
         _seed_default_product_units(cursor)
         conn.commit()
 
@@ -857,6 +1052,9 @@ def init_db(db_path=DEFAULT_DB_PATH, seed_sample_data=True):
             if cursor.fetchone()[0] == 0:
                 _insert_sample_data(cursor)
                 conn.commit()
+        if not is_production_database(db_path) and _column_exists(cursor, "products", "inventory_origin"):
+            cursor.execute("UPDATE products SET inventory_origin='LEGACY' WHERE inventory_origin IS NULL")
+            conn.commit()
     finally:
         conn.close()
 
@@ -868,6 +1066,13 @@ def reset_db(db_path=DEFAULT_DB_PATH):
     cursor.execute("PRAGMA foreign_keys = OFF")
     cursor.executescript(
         """
+        DROP TABLE IF EXISTS inventory_configuration_events;
+        DROP TABLE IF EXISTS inventory_configuration_unit_lines;
+        DROP TABLE IF EXISTS inventory_configuration_revisions;
+        DROP TABLE IF EXISTS purchase_returns;
+        DROP TABLE IF EXISTS inventory_adjustments;
+        DROP TABLE IF EXISTS opening_balances;
+        DROP TABLE IF EXISTS posting_keys;
         DROP TABLE IF EXISTS auth_sessions;
         DROP TABLE IF EXISTS sale_return_items;
         DROP TABLE IF EXISTS sale_returns;
@@ -888,6 +1093,16 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         """
     )
     _create_schema(cursor)
+    if phase_migrations_enabled(db_path):
+        apply_phase1(cursor)
+        from core.phase5_operations import apply_phase5
+        from core.phase6_catalog import apply_phase6
+
+        apply_phase5(cursor)
+        apply_phase6(cursor)
+        from core.phase8_configuration import apply_phase8
+
+        apply_phase8(cursor)
     _create_indexes(cursor)
     cursor.execute("PRAGMA foreign_keys = ON")
     conn.commit()
@@ -991,10 +1206,25 @@ def get_all_products(db_path=DEFAULT_DB_PATH):
     )
     rows = cursor.fetchall()
     conn.close()
-    return [dict(row) for row in rows]
+    return _present_products([dict(row) for row in rows], db_path)
 
 
 def get_low_stock_products(db_path=DEFAULT_DB_PATH):
+    from core.phase5_operations import operational_status
+    from decimal import Decimal
+
+    authority = operational_status(db_path)["inventory_authority"]
+    if authority == "frozen":
+        return []
+    if authority == "decimal":
+        low = []
+        for row in get_all_products(db_path):
+            quantity = row.get("on_hand_quantity")
+            if quantity in (None, ""):
+                continue
+            if Decimal(str(quantity)) <= Decimal(str(row["reorder_level"])):
+                low.append(row)
+        return low
     conn = get_connection(db_path)
     cursor = conn.cursor()
     cursor.execute(
@@ -1009,7 +1239,7 @@ def get_low_stock_products(db_path=DEFAULT_DB_PATH):
     )
     rows = cursor.fetchall()
     conn.close()
-    return [dict(row) for row in rows]
+    return _present_products([dict(row) for row in rows], db_path)
 
 
 def search_products(query, db_path=DEFAULT_DB_PATH):
@@ -1029,25 +1259,82 @@ def search_products(query, db_path=DEFAULT_DB_PATH):
     )
     rows = cursor.fetchall()
     conn.close()
-    return [dict(row) for row in rows]
+    return _present_products([dict(row) for row in rows], db_path)
 
 
-def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH):
+def _present_products(rows, db_path):
+    from core.phase5_operations import apply_inventory_view
+
+    return apply_inventory_view(rows, db_path)
+
+
+def _begin_legacy_stock_write(cursor, db_path):
+    """Lock the database and refuse the write when cutover is not legacy-active."""
+    from core.cutover import legacy_write_refusal
+
+    cursor.execute("BEGIN IMMEDIATE")
+    refusal = legacy_write_refusal(cursor, db_path)
+    if refusal is not None:
+        return False, refusal
+    return None
+
+
+def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        try:
+            requested_stock = int(stock_quantity or 0)
+        except (TypeError, ValueError):
+            conn.rollback()
+            return False, "كمية المخزون غير صحيحة"
+        if blocked is not None and requested_stock != 0:
+            conn.rollback()
+            return blocked
+        if blocked is not None:
+            requested_stock = 0
+        base_name = str(base_unit_name or "").strip()
+        if blocked is not None and not base_name:
+            conn.rollback()
+            return False, "الوحدة الأساسية مطلوبة عند إنشاء منتج بعد بدء التحويل."
+        sku_text = str(sku or "").strip()
+        if not sku_text:
+            from core.phase6_catalog import allocate_category_sku
+
+            sku_text, sku_error = allocate_category_sku(cursor, category_id)
+            if sku_error is not None:
+                conn.rollback()
+                return False, sku_error
+        columns = "sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id"
+        values = [sku_text, name, category_id, round_amount(cost_price), round_amount(selling_price), requested_stock, reorder_level, supplier_id]
+        if _column_exists(cursor, "products", "inventory_origin"):
+            from core.decimals import quantity_to_storage
+            from core.phase5_operations import ORIGIN_LEGACY, ORIGIN_POST_CUTOVER
+            from decimal import Decimal
+
+            columns += ", inventory_origin"
+            if blocked is None:
+                values.append(ORIGIN_LEGACY)
+            else:
+                columns += ", stock_quantity_decimal"
+                values.extend([ORIGIN_POST_CUTOVER, quantity_to_storage(Decimal("0"))])
+        placeholders = ", ".join("?" for _ in values)
         cursor.execute(
-            """
-            INSERT INTO products (sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (sku, name, category_id, round_amount(cost_price), round_amount(selling_price), stock_quantity, reorder_level, supplier_id),
+            f"INSERT INTO products ({columns}) VALUES ({placeholders})",
+            values,
         )
         product_id = cursor.lastrowid
         _seed_default_product_units(cursor)
-        ensure_product_unit(product_id, "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path)
+        if blocked is not None:
+            unit_id = _get_or_create_unit(cursor, base_name)
+            cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS NULL", (unit_id, product_id))
+        saved, unit_message = ensure_product_unit(product_id, base_name or "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path, existing_connection=conn)
+        if not saved:
+            conn.rollback()
+            return False, unit_message
         conn.commit()
-        return True, "تمت إضافة المنتج بنجاح!"
+        return True, {"message": "تمت إضافة المنتج بنجاح!", "sku": sku_text, "id": product_id}
     except sqlite3.IntegrityError:
         return False, "خطأ: كود المنتج (SKU) مسجل مسبقاً."
     except Exception:
@@ -1060,21 +1347,41 @@ def update_product(product_id, sku, name, category_id, cost_price, selling_price
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        cursor.execute("SELECT stock_quantity, cost_price FROM products WHERE id=?", (product_id,))
+        current = cursor.fetchone()
+        if current is None:
+            conn.rollback()
+            return False, "المنتج غير موجود"
+        try:
+            requested_stock = int(stock_quantity)
+        except (TypeError, ValueError):
+            conn.rollback()
+            return False, "كمية المخزون غير صحيحة"
+        if blocked is not None and requested_stock != int(current["stock_quantity"] or 0):
+            conn.rollback()
+            return blocked
+        stored_stock = int(current["stock_quantity"] or 0) if blocked is not None else requested_stock
+        stored_cost = current["cost_price"] if blocked is not None else round_amount(cost_price)
         cursor.execute(
             """
             UPDATE products
             SET sku=?, name=?, category_id=?, cost_price=?, selling_price=?, stock_quantity=?, reorder_level=?, supplier_id=?
             WHERE id=?
             """,
-            (sku, name, category_id, round_amount(cost_price), round_amount(selling_price), stock_quantity, reorder_level, supplier_id, product_id),
+            (sku, name, category_id, stored_cost, round_amount(selling_price), stored_stock, reorder_level, supplier_id, product_id),
         )
-        product_unit = get_default_product_unit(product_id, db_path=db_path)
+        cursor.execute("SELECT id FROM product_units WHERE product_id=? AND is_active=1 ORDER BY is_default DESC, id ASC LIMIT 1", (product_id,))
+        product_unit = cursor.fetchone()
         if product_unit is None:
-            ensure_product_unit(product_id, "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path)
+            saved, unit_message = ensure_product_unit(product_id, "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path, existing_connection=conn)
+            if not saved:
+                conn.rollback()
+                return False, unit_message
         else:
             cursor.execute(
                 "UPDATE product_units SET cost_price=?, selling_price=?, updated_at=? WHERE product_id=? AND is_default=1",
-                (round_amount(cost_price), round_amount(selling_price), _now_str(), product_id),
+                (stored_cost, round_amount(selling_price), _now_str(), product_id),
             )
         conn.commit()
         return True, "تم تعديل بيانات المنتج بنجاح!"
@@ -1090,21 +1397,86 @@ def delete_product(product_id, db_path=DEFAULT_DB_PATH):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("SELECT id, stock_quantity_decimal FROM products WHERE id=?", (product_id,))
+        product = cursor.fetchone()
+        if product is None:
+            conn.rollback()
+            return False, "المنتج غير موجود"
+        if _product_has_financial_history(cursor, product):
+            conn.rollback()
+            return False, "لا يمكن حذف منتج له مخزون عشري أو حركة شراء أو بيع أو مرتجع أو تسوية أو رصيد افتتاحي."
         cursor.execute("DELETE FROM products WHERE id=?", (product_id,))
         conn.commit()
         return True, "تم حذف المنتج بنجاح!"
     except sqlite3.IntegrityError:
+        conn.rollback()
         return False, "خطأ: لا يمكن حذف المنتج لارتباطه بعمليات بيع أو فواتير سابقة."
     except Exception:
+        conn.rollback()
         return False, "حدث خطأ، لم يتم حفظ أي تغييرات"
     finally:
         conn.close()
+
+
+def _base_unit_is_locked(cursor, product):
+    from core.phase3_purchasing import PHASE3_CUTOVER_ID
+    from core.phase5_operations import _has_posted_opening, _is_exact_zero
+
+    if _has_posted_opening(cursor, product["id"], PHASE3_CUTOVER_ID):
+        return True
+    if product["stock_quantity_decimal"] not in (None, "") and not _is_exact_zero(product["stock_quantity_decimal"]):
+        return True
+    return _product_movement_exists(cursor, product["id"])
+
+
+def _product_has_financial_history(cursor, product):
+    from core.phase5_operations import _is_exact_zero
+
+    if product["stock_quantity_decimal"] not in (None, "") and not _is_exact_zero(product["stock_quantity_decimal"]):
+        return True
+    return _product_movement_exists(cursor, product["id"])
+
+
+def _product_movement_exists(cursor, product_id):
+    checks = (
+        ("sale_items", "product_id"),
+        ("sale_return_items", "product_id"),
+        ("purchase_returns", "product_id"),
+        ("inventory_adjustments", "product_id"),
+        ("phase4_sale_lines", "product_id"),
+        ("phase4_customer_return_lines", "product_id"),
+        ("opening_balances", "product_id"),
+    )
+    for table_name, column_name in checks:
+        if not _table_exists(cursor, table_name) or not _column_exists(cursor, table_name, column_name):
+            continue
+        cursor.execute(f"SELECT 1 FROM {table_name} WHERE {column_name}=? LIMIT 1", (product_id,))
+        if cursor.fetchone() is not None:
+            return True
+    if _table_exists(cursor, "purchase_order_items") and _table_exists(cursor, "purchase_orders"):
+        cursor.execute(
+            """
+            SELECT 1 FROM purchase_order_items poi
+            JOIN purchase_orders po ON po.id = poi.po_id
+            WHERE poi.product_id=? AND po.status=?
+            LIMIT 1
+            """,
+            (product_id, "تم الاستلام"),
+        )
+        if cursor.fetchone() is not None:
+            return True
+    return False
 
 
 def adjust_stock(product_id, new_quantity, db_path=DEFAULT_DB_PATH):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        if blocked is not None:
+            conn.rollback()
+            return blocked
         cursor.execute("UPDATE products SET stock_quantity=? WHERE id=?", (new_quantity, product_id))
         conn.commit()
         return True, "تم تعديل كمية المخزون بنجاح."
@@ -1123,15 +1495,25 @@ def get_all_categories(db_path=DEFAULT_DB_PATH):
     return [dict(row) for row in rows]
 
 
-def add_category(name, description, db_path=DEFAULT_DB_PATH):
+def add_category(name, description, db_path=DEFAULT_DB_PATH, code=None):
+    from core.phase6_catalog import normalize_category_code
+
+    stored_code = None
+    if code not in (None, ""):
+        stored_code = normalize_category_code(code)
+        if stored_code is None:
+            return False, "رمز التصنيف يجب أن يكون حروفاً إنجليزية من 1 إلى 10."
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (name, description))
+        if stored_code is not None and _column_exists(cursor, "categories", "code"):
+            cursor.execute("INSERT INTO categories (code, name, description) VALUES (?, ?, ?)", (stored_code, name, description))
+        else:
+            cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (name, description))
         conn.commit()
-        return True, "تمت إضافة التصنيف بنجاح."
+        return True, {"message": "تمت إضافة التصنيف بنجاح.", "code": stored_code}
     except sqlite3.IntegrityError:
-        return False, "هذا التصنيف موجود مسبقاً."
+        return False, "هذا التصنيف أو رمزه موجود مسبقاً."
     finally:
         conn.close()
 
@@ -1283,10 +1665,21 @@ def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        if blocked is not None:
+            conn.rollback()
+            return blocked
         cursor.execute("SELECT status FROM purchase_orders WHERE id=?", (po_id,))
         row = cursor.fetchone()
         if not row:
             return False, "أمر الشراء غير موجود."
+        if _column_exists(cursor, "purchase_order_items", "quantity_decimal"):
+            cursor.execute(
+                "SELECT 1 FROM purchase_order_items WHERE po_id=? AND quantity_decimal IS NOT NULL LIMIT 1",
+                (po_id,),
+            )
+            if cursor.fetchone() is not None:
+                return False, "ترحيل أمر الشراء العشري غير مفعّل."
         if row["status"] == "تم الاستلام":
             return False, "أمر الشراء مسجل كـ 'تم الاستلام' مسبقاً."
 
@@ -1506,15 +1899,14 @@ def delete_expense(expense_id, db_path=DEFAULT_DB_PATH):
 
 
 def record_sale(customer_id, items, total_amount, discount, tax_amount, payment_method, session_id=None, db_path=DEFAULT_DB_PATH, user_id=None):
-    """
-    Record a sale atomically.
-
-    items is a list of dicts:
-    [{'product_id': id, 'quantity': q, 'unit_price': p, 'subtotal': s}, ...]
-    """
+    """Record a sale atomically. items is a list of product, quantity, price, and subtotal."""
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        if blocked is not None:
+            conn.rollback()
+            return blocked
         total_amount = _ensure_non_negative_amount(total_amount)
         discount = _ensure_non_negative_amount(discount)
         tax_amount = _ensure_non_negative_amount(tax_amount)
@@ -1563,7 +1955,18 @@ def record_sale(customer_id, items, total_amount, discount, tax_amount, payment_
                     if unit_price == 0:
                         unit_price = round_amount(unit_row["selling_price"])
             elif pieces_per_unit is None:
-                default_unit = get_default_product_unit(product_id, db_path=db_path)
+                cursor.execute(
+                    """
+                    SELECT pu.pieces_per_unit, u.name AS unit_name
+                    FROM product_units pu
+                    JOIN units u ON pu.unit_id = u.id
+                    WHERE pu.product_id=? AND pu.is_active=1
+                    ORDER BY pu.is_default DESC, pu.id ASC
+                    LIMIT 1
+                    """,
+                    (product_id,),
+                )
+                default_unit = cursor.fetchone()
                 if default_unit:
                     pieces_per_unit = default_unit["pieces_per_unit"]
                     unit_name = unit_name or default_unit["unit_name"]
@@ -1632,6 +2035,12 @@ def get_recent_sales(limit=50, db_path=DEFAULT_DB_PATH):
 def get_sale_details(sale_id, db_path=DEFAULT_DB_PATH):
     conn = get_connection(db_path)
     cursor = conn.cursor()
+    from core.phase4_sales import decimal_invoice_lines
+
+    decimal_lines = decimal_invoice_lines(cursor, sale_id)
+    if decimal_lines:
+        conn.close()
+        return decimal_lines
     cursor.execute(
         """
         SELECT si.*, p.name AS product_name, p.sku
@@ -1665,13 +2074,21 @@ def get_sale_for_return(sale_id, db_path=DEFAULT_DB_PATH):
         (sale_id,),
     )
     row = cursor.fetchone()
-    conn.close()
     if not row:
+        conn.close()
         return None
+    from core.phase4_sales import decimal_invoice_lines, decimal_returned_cash
+
+    decimal_lines = decimal_invoice_lines(cursor, sale_id)
+    decimal_cash = decimal_returned_cash(cursor, sale_id)
+    conn.close()
     sale = dict(row)
+    if decimal_lines:
+        sale["subtotal_amount"] = round_amount(sum((Decimal(str(line["subtotal"])) for line in decimal_lines), Decimal("0")))
+        sale["line_source"] = "decimal"
     sale["subtotal_amount"] = round_amount(sale["subtotal_amount"])
-    sale["returned_total"] = round_amount(sale["returned_total"])
-    sale["remaining_returnable_amount"] = round_amount(max(0.0, sale["total_amount"] - sale["returned_total"]))
+    sale["returned_total"] = round_amount(Decimal(str(sale["returned_total"])) + decimal_cash)
+    sale["remaining_returnable_amount"] = round_amount(max(Decimal("0"), Decimal(str(sale["total_amount"])) - Decimal(str(sale["returned_total"]))))
     return sale
 
 
@@ -1689,6 +2106,12 @@ def get_returnable_sale_items(sale_id, db_path=DEFAULT_DB_PATH):
     """Return original sale lines with returned and remaining quantities."""
     conn = get_connection(db_path)
     cursor = conn.cursor()
+    from core.phase4_sales import decimal_invoice_lines
+
+    decimal_lines = decimal_invoice_lines(cursor, sale_id)
+    if decimal_lines:
+        conn.close()
+        return decimal_lines
     cursor.execute(
         """
         SELECT si.id,
@@ -1713,6 +2136,7 @@ def get_returnable_sale_items(sale_id, db_path=DEFAULT_DB_PATH):
     for row in rows:
         item = dict(row)
         item["available_return_quantity"] = max(0, item["quantity"] - item["returned_quantity"])
+        item["line_source"] = "legacy"
         items.append(item)
     return items
 
@@ -1933,6 +2357,10 @@ def record_sale_return(original_sale_id, session_id, items, refund_method, reaso
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
+        blocked = _begin_legacy_stock_write(cursor, db_path)
+        if blocked is not None:
+            conn.rollback()
+            return blocked
         _, error_message = _get_open_session_or_error(cursor, session_id)
         if error_message:
             return False, "لا توجد جلسة كاشير مفتوحة" if "لا توجد" in error_message else error_message
@@ -2063,6 +2491,9 @@ def calculate_session_summary(session_id, db_path=DEFAULT_DB_PATH):
     sales_rows = [dict(row) for row in cursor.fetchall()]
     cursor.execute("SELECT id, total_amount, refund_method FROM sale_returns WHERE session_id=?", (session_id,))
     return_rows = [dict(row) for row in cursor.fetchall()]
+    from core.phase4_sales import decimal_refund_rows
+
+    return_rows.extend(decimal_refund_rows(cursor, session_id=session_id))
     cursor.execute("SELECT id, amount, payment_method, category FROM expenses WHERE session_id=?", (session_id,))
     expense_rows = [dict(row) for row in cursor.fetchall()]
 
@@ -2165,12 +2596,26 @@ def get_dashboard_summary(db_path=DEFAULT_DB_PATH):
     inventory_value = round_amount(product_row["total_val"] or 0.0)
     cursor.execute("SELECT COUNT(*) FROM products WHERE stock_quantity <= reorder_level")
     low_stock = cursor.fetchone()[0]
+    from core.phase5_operations import inventory_dashboard_figures
+
+    figures = inventory_dashboard_figures(db_path)
+    inventory_status = "legacy"
+    inventory_available = True
+    if figures is not None:
+        inventory_value = figures["inventory_value"]
+        low_stock = figures["low_stock"]
+        inventory_status = figures["inventory_status"]
+        inventory_available = figures["inventory_available"]
 
     today_str = datetime.now().strftime("%Y-%m-%d")
     cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sales WHERE sale_date LIKE ?", (f"{today_str}%",))
     sales_today = round_amount(cursor.fetchone()[0] or 0.0)
     cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sale_returns WHERE return_date LIKE ?", (f"{today_str}%",))
     returns_today = round_amount(cursor.fetchone()[0] or 0.0)
+    from core.phase4_sales import decimal_refund_rows
+
+    for refund in decimal_refund_rows(cursor, date_prefix=today_str):
+        returns_today = round_amount(returns_today + round_amount(refund["total_amount"]))
     cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE expense_date LIKE ?", (f"{today_str}%",))
     expenses_today = round_amount(cursor.fetchone()[0] or 0.0)
     conn.close()
@@ -2181,6 +2626,9 @@ def get_dashboard_summary(db_path=DEFAULT_DB_PATH):
         "total_products": total_products,
         "inventory_value": inventory_value,
         "low_stock": low_stock,
+        "inventory_status": inventory_status,
+        "inventory_available": inventory_available,
+        "sales_amount_basis": "cash_collected_tax_inclusive",
         "sales_today": sales_today,
         "returns_today": returns_today,
         "expenses_today": expenses_today,
@@ -2202,13 +2650,26 @@ def get_sales_chart_data(db_path=DEFAULT_DB_PATH):
         1: "يناير", 2: "فبراير", 3: "مارس", 4: "أبريل", 5: "مايو", 6: "يونيو",
         7: "يوليو", 8: "أغسطس", 9: "سبتمبر", 10: "أكتوبر", 11: "نوفمبر", 12: "ديسمبر",
     }
+    from core.cutover import DECIMAL_ACTIVE, current_cutover_state
+    from core.phase5_operations import valued_net_revenue_for_date
+
+    decimal_revenue = current_cutover_state(db_path) == DECIMAL_ACTIVE
     for index in range(6, -1, -1):
         current_day = datetime.now() - timedelta(days=index)
         date_string = current_day.strftime("%Y-%m-%d")
+        if decimal_revenue:
+            net_revenue = valued_net_revenue_for_date(cursor, date_string)
+            days.append(f"{current_day.day} {months_ar[current_day.month]}")
+            revenues.append(round_amount(net_revenue))
+            continue
         cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sales WHERE sale_date LIKE ?", (f"{date_string}%",))
         gross_sales = cursor.fetchone()[0] or 0.0
         cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sale_returns WHERE return_date LIKE ?", (f"{date_string}%",))
         returns = cursor.fetchone()[0] or 0.0
+        from core.phase4_sales import decimal_refund_rows
+
+        for refund in decimal_refund_rows(cursor, date_prefix=date_string):
+            returns = round_amount(returns + round_amount(refund["total_amount"]))
         days.append(f"{current_day.day} {months_ar[current_day.month]}")
         revenues.append(round_amount(gross_sales - returns))
     conn.close()
@@ -2216,29 +2677,91 @@ def get_sales_chart_data(db_path=DEFAULT_DB_PATH):
 
 
 def get_top_selling_products_data(limit=5, db_path=DEFAULT_DB_PATH):
+    """Net sold base quantity, with legacy and decimal lines of one product combined."""
+    from decimal import Decimal
+
     conn = get_connection(db_path)
     cursor = conn.cursor()
+    totals = {}
+
+    def add(product_id, name, quantity):
+        current = totals.get(product_id)
+        if current is None:
+            totals[product_id] = [name, quantity]
+        else:
+            current[1] += quantity
+
     cursor.execute(
         """
-        SELECT p.name,
-               COALESCE(SUM(si.quantity), 0) - COALESCE((SELECT SUM(sri.quantity) FROM sale_return_items sri WHERE sri.product_id = p.id), 0) AS net_sold
+        SELECT p.id, p.name, si.quantity, si.base_quantity, si.pieces_per_unit
         FROM sale_items si
-        JOIN products p ON si.product_id = p.id
-        GROUP BY si.product_id, p.name
-        ORDER BY net_sold DESC, p.name ASC
-        LIMIT ?
-        """,
-        (limit,),
+        JOIN products p ON p.id = si.product_id
+        """
     )
-    rows = cursor.fetchall()
+    for row in cursor.fetchall():
+        add(row["id"], row["name"], _legacy_base_quantity(row["quantity"], row["base_quantity"], row["pieces_per_unit"]))
+    cursor.execute(
+        """
+        SELECT sri.product_id, p.name, sri.quantity, si.base_quantity, si.quantity AS sold_quantity, si.pieces_per_unit
+        FROM sale_return_items sri
+        JOIN sale_items si ON si.id = sri.original_sale_item_id
+        JOIN products p ON p.id = sri.product_id
+        """
+    )
+    for row in cursor.fetchall():
+        sold_base = _legacy_base_quantity(row["sold_quantity"], row["base_quantity"], row["pieces_per_unit"])
+        sold_quantity = Decimal(str(row["sold_quantity"] or 0))
+        returned = Decimal(str(row["quantity"] or 0))
+        if sold_quantity > 0:
+            add(row["product_id"], row["name"], -(sold_base * returned / sold_quantity))
+    if _column_exists(cursor, "phase4_sale_lines", "base_quantity_decimal"):
+        cursor.execute(
+            """
+            SELECT p.id, p.name, l.base_quantity_decimal AS quantity
+            FROM phase4_sale_lines l
+            JOIN products p ON p.id = l.product_id
+            """
+        )
+        for row in cursor.fetchall():
+            add(row["id"], row["name"], Decimal(str(row["quantity"])))
+        if _column_exists(cursor, "phase4_customer_return_lines", "base_quantity_decimal"):
+            cursor.execute(
+                """
+                SELECT p.id, p.name, rl.base_quantity_decimal AS quantity
+                FROM phase4_customer_return_lines rl
+                JOIN products p ON p.id = rl.product_id
+                """
+            )
+            for row in cursor.fetchall():
+                add(row["id"], row["name"], -Decimal(str(row["quantity"])))
     conn.close()
-    names = [row["name"] for row in rows if row["net_sold"] > 0]
-    quantities = [row["net_sold"] for row in rows if row["net_sold"] > 0]
-    return names, quantities
+    ranked = sorted(
+        ((name, quantity) for name, quantity in totals.values() if quantity > 0),
+        key=lambda item: (-item[1], item[0]),
+    )[:limit]
+    from core.decimals import decimal_to_text
+
+    return [name for name, _quantity in ranked], [decimal_to_text(quantity) for _name, quantity in ranked]
+
+
+def _legacy_base_quantity(quantity, base_quantity, pieces_per_unit):
+    from decimal import Decimal
+
+    if base_quantity not in (None, ""):
+        return Decimal(str(base_quantity))
+    pieces = Decimal(str(pieces_per_unit or 1))
+    return Decimal(str(quantity or 0)) * pieces
 
 
 def get_financial_overview(db_path=DEFAULT_DB_PATH):
     """Return analytics metrics adjusted for returns and expenses."""
+    from core.cutover import DECIMAL_ACTIVE, current_cutover_state
+    from core.phase4_sales import unified_financial_overview
+
+    if current_cutover_state(db_path) == DECIMAL_ACTIVE:
+        unified = unified_financial_overview(db_path)
+        if unified is not None:
+            return unified
     conn = get_connection(db_path)
     cursor = conn.cursor()
     cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sales")
@@ -2320,5 +2843,8 @@ def get_combined_report_rows(db_path=DEFAULT_DB_PATH):
         """
     )
     rows = [dict(row) for row in cursor.fetchall()]
+    from core.phase4_sales import decimal_export_rows
+
+    rows.extend(decimal_export_rows(cursor))
     conn.close()
     return rows

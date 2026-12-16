@@ -5,10 +5,14 @@ import { useAuth } from "../auth";
 import { Modal } from "../components/Modal";
 import { money } from "../constants";
 
+type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean };
+
 type Summary = {
   total_products: number;
-  inventory_value: number;
-  low_stock: number;
+  inventory_value: number | null;
+  low_stock: number | null;
+  inventory_status?: string;
+  inventory_available?: boolean;
   sales_today: number;
   returns_today: number;
   expenses_today: number;
@@ -19,21 +23,24 @@ type Summary = {
 };
 
 type Sale = { id: number; sale_date: string; customer_name: string | null; total_amount: number; payment_method: string };
-type SaleItem = { sku: string; product_name: string; quantity: number; unit_price: number; subtotal: number; unit_name?: string };
+type SaleItem = { sku: string; product_name: string; quantity: number | null; quantity_label?: string | null; unit_price: number; subtotal: number; unit_name?: string };
 
 export function DashboardPage() {
   const { user } = useAuth();
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [mode, setMode] = useState<OperationMode | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [receipt, setReceipt] = useState<{ sale: Sale; items: SaleItem[] } | null>(null);
 
   async function load() {
-    const [nextSummary, nextSales] = await Promise.all([
+    const [nextSummary, nextSales, nextMode] = await Promise.all([
       api<Summary>("/api/dashboard/summary"),
       api<Sale[]>("/api/sales/recent?limit=20"),
+      api<OperationMode>("/api/operations/mode"),
     ]);
     setSummary(nextSummary);
     setSales(nextSales);
+    setMode(nextMode);
   }
 
   useEffect(() => { load(); }, []);
@@ -53,6 +60,17 @@ export function DashboardPage() {
           <button className="btn btn-muted" onClick={load}>تحديث البيانات</button>
         </div>
       </div>
+      {mode && (
+        <p className="note" data-testid="operating-mode">
+          {mode.state === "CUTOVER_FROZEN"
+            ? "المخزون مجمّد. الكتابة القديمة متوقفة حتى يكتمل الاعتماد."
+            : mode.state === "DECIMAL_ACTIVE" && mode.decimal_posting
+              ? "الترحيل العشري يعمل."
+              : mode.state === "DECIMAL_ACTIVE"
+                ? "الترحيل العشري متوقف لأن مؤشرات التشغيل غير متوافقة."
+                : "المخزون الصحيح هو المرجع."}
+        </p>
+      )}
       {summary && (
         <div className="cards">
           <div className="card"><span>حالة الجلسة الحالية</span><strong className={summary.current_session_id ? "status-open" : "status-closed"}>{summary.current_session_id ? `جلسة #${summary.current_session_id} - ${summary.current_session_status}` : summary.current_session_status}</strong></div>
@@ -62,8 +80,8 @@ export function DashboardPage() {
           <div className="card"><span>مرتجعات اليوم</span><strong>{money(summary.returns_today)}</strong></div>
           <div className="card"><span>مصروفات اليوم</span><strong>{money(summary.expenses_today)}</strong></div>
           <div className="card"><span>إجمالي المنتجات</span><strong>{summary.total_products}</strong></div>
-          <div className="card"><span>تنبيهات نواقص المخزون</span><strong>{summary.low_stock}</strong></div>
-          <div className="card"><span>إجمالي قيمة المخزون</span><strong>{money(summary.inventory_value)}</strong></div>
+          <div className="card"><span>تنبيهات نواقص المخزون</span><strong>{summary.inventory_available === false ? "مجمّد" : summary.low_stock}</strong></div>
+          <div className="card"><span>إجمالي قيمة المخزون</span><strong>{summary.inventory_available === false ? "مجمّد" : money(summary.inventory_value || 0)}</strong></div>
         </div>
       )}
       <section className="panel">
@@ -94,7 +112,7 @@ export function DashboardPage() {
             <thead><tr><th>المنتج</th><th>الكمية</th><th>سعر الوحدة</th><th>المجموع</th></tr></thead>
             <tbody>
               {receipt.items.map((item, index) => (
-                <tr key={index}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.subtotal)}</td></tr>
+                <tr key={index}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity_label ?? item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.subtotal)}</td></tr>
               ))}
             </tbody>
           </table>

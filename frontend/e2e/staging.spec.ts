@@ -1,0 +1,132 @@
+import { expect, test } from "@playwright/test";
+
+const managerPassword = process.env.STORE_MANAGER_PASSWORD || "staging-manager-pass";
+
+test("decimal staging covers inventory, purchasing, POS, returns, and reports", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByText("manager123")).toHaveCount(0);
+  await expect(page.getByText("cashier123")).toHaveCount(0);
+  await page.getByLabel("اسم المستخدم").fill("manager");
+  await page.getByLabel("كلمة المرور").fill(managerPassword);
+  await page.getByRole("button", { name: "دخول" }).click();
+  await expect(page.getByTestId("operating-mode")).toContainText("الترحيل العشري يعمل");
+
+  await page.getByRole("link", { name: "المخزون والمنتجات" }).click();
+  await page.getByRole("button", { name: "إدارة التصنيفات" }).click();
+  await page.getByPlaceholder("رمز التصنيف").fill("SH");
+  await page.getByPlaceholder("اسم التصنيف").fill("Paper");
+  await page.getByRole("button", { name: "إضافة التصنيف" }).click();
+  await expect(page.getByRole("cell", { name: "SH" })).toBeVisible();
+  await page.getByRole("button", { name: "إغلاق" }).click();
+
+  await page.getByRole("button", { name: "إضافة منتج جديد" }).click();
+  const productModal = page.locator(".modal").filter({ hasText: "إضافة منتج" });
+  await productModal.getByLabel("اسم المنتج").fill("Staging Sheet");
+  await productModal.getByLabel("التصنيف").selectOption({ label: "Paper" });
+  await productModal.getByLabel("سعر التكلفة").fill("10");
+  await productModal.getByLabel("سعر البيع").fill("20");
+  await productModal.getByLabel("حد التنبيه").fill("1");
+  await expect(productModal.getByLabel("الكمية")).toHaveAttribute("readonly", "");
+  await productModal.getByLabel("الوحدة الأساسية").selectOption("Sheet");
+  await productModal.locator("select").nth(3).selectOption("Piece");
+  await productModal.getByPlaceholder("سعر الوحدة").fill("8");
+  await productModal.getByPlaceholder("معامل التحويل العشري").fill("0.2500");
+  await productModal.getByRole("button", { name: "حفظ", exact: true }).click();
+  await expect(productModal.getByText("تم حفظ المنتج بنجاح")).toBeVisible();
+  await productModal.getByRole("button", { name: "إغلاق" }).click();
+  await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
+
+  await page.getByRole("cell", { name: "Staging Sheet" }).click();
+  await page.getByRole("button", { name: "تعديل المحدد" }).click();
+  const editModal = page.locator(".modal").filter({ hasText: "تعديل منتج" });
+  await editModal.getByLabel("اسم المنتج").fill("Staging Sheet Revised");
+  await expect(editModal.getByLabel("سعر التكلفة")).toHaveAttribute("readonly", "");
+  await expect(editModal.getByLabel("الكمية")).toHaveAttribute("readonly", "");
+  await editModal.getByRole("button", { name: "حفظ", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Staging Sheet Revised" })).toBeVisible();
+
+  await page.getByRole("link", { name: "المورّدون والمشتريات" }).click();
+  await page.getByRole("button", { name: "إضافة مورّد جديد" }).click();
+  const supplierModal = page.locator(".modal").filter({ hasText: "إضافة مورّد" });
+  await supplierModal.getByLabel("اسم الشركة").fill("Staging Supplier");
+  await supplierModal.getByLabel("الهاتف").fill("0500000000");
+  await supplierModal.getByRole("button", { name: "حفظ" }).click();
+  await page.getByRole("button", { name: "أوامر الشراء" }).click();
+  await page.getByRole("button", { name: "إنشاء أمر شراء" }).click();
+  const orderModal = page.locator(".modal").filter({ hasText: "أمر شراء جديد" });
+  await orderModal.getByLabel("المورّد").selectOption({ label: "Staging Supplier" });
+  await orderModal.locator("select").nth(1).selectOption({ label: "Staging Sheet Revised" });
+  await expect(orderModal.locator("select").nth(2).locator("option")).toHaveCount(3);
+  await orderModal.locator("select").nth(2).selectOption({ index: 1 });
+  await orderModal.getByPlaceholder("كمية الشراء").fill("4");
+  await orderModal.getByPlaceholder("تكلفة وحدة الشراء").fill("5.00");
+  await orderModal.getByRole("button", { name: "معاينة" }).click();
+  await orderModal.getByRole("button", { name: "إضافة" }).click();
+  await orderModal.getByRole("button", { name: "حفظ الأمر" }).click();
+  await page.getByRole("button", { name: "تسجيل الاستلام" }).click();
+  await expect(page.getByText("تم الاستلام").first()).toBeVisible();
+
+  await page.goto("/pos");
+  await page.getByRole("button", { name: "فتح جلسة" }).click();
+  await page.getByLabel("الرصيد الافتتاحي").fill("100");
+  await page.getByRole("button", { name: "فتح", exact: true }).click();
+  const catalog = page.locator("section").filter({ has: page.getByRole("heading", { name: "الكتالوج" }) });
+  await catalog.getByRole("cell", { name: "Staging Sheet Revised" }).click();
+  const unitSelect = catalog.locator("select");
+  async function chooseUnit(text: string) {
+    const option = unitSelect.locator("option", { hasText: text });
+    await expect(option).toHaveCount(1);
+    await unitSelect.selectOption((await option.getAttribute("value")) || "");
+  }
+  await chooseUnit("قطعة");
+  await catalog.locator("input").nth(1).fill("0.5");
+  await page.getByRole("button", { name: "إضافة للسلة" }).click();
+  await chooseUnit("لوح");
+  await catalog.locator("input").nth(1).fill("1");
+  await page.getByRole("button", { name: "إضافة للسلة" }).click();
+  await page.getByLabel("كمية السلة").first().fill("0.5");
+  await page.getByRole("button", { name: "معاينة الضريبة والخصم والمخزون" }).click();
+  await expect(page.getByText("معاينة الخادم")).toBeVisible();
+  await page.getByRole("button", { name: "تأكيد العملية" }).click();
+  await expect(page.getByText("تم إصدار الفاتورة")).toBeVisible();
+
+  await page.getByRole("button", { name: "استرجاع" }).click();
+  const returnModal = page.locator(".modal").filter({ hasText: "فاتورة استرجاع" });
+  await returnModal.getByPlaceholder("رقم الفاتورة الأصلية").fill("1");
+  await returnModal.getByRole("button", { name: "بحث" }).click();
+  await expect(returnModal.getByRole("columnheader", { name: "المتاح" })).toBeVisible();
+  await returnModal.locator("tbody input").first().fill("0.25");
+  await returnModal.getByRole("button", { name: "معاينة" }).click();
+  await expect(returnModal.getByText("المتبقي بعد المرتجع")).toBeVisible();
+  await returnModal.getByRole("button", { name: "اعتماد الاسترجاع" }).click();
+  await expect(page.getByText(/تم إصدار (مرتجع عشري|فاتورة الاسترجاع)/)).toBeVisible();
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "أحدث العمليات والفواتير" })).toBeVisible();
+  const inventoryCard = page.locator(".card").filter({ hasText: "إجمالي قيمة المخزون" });
+  await expect(inventoryCard).not.toContainText("مجمّد");
+  await expect(inventoryCard.locator("strong")).not.toHaveText("0.00");
+  await page.getByRole("cell", { name: "عميل عام (نقدي)" }).click();
+  await expect(page.getByText("إيصال مبيعات")).toBeVisible();
+  await page.getByRole("button", { name: "إغلاق" }).click();
+
+  await page.goto("/analytics");
+  await expect(page.getByText("صافي المبيعات", { exact: true })).toBeVisible();
+  await expect(page.getByText("صافي تكلفة البضاعة", { exact: true })).toBeVisible();
+  await expect(page.getByText("الربح بعد المرتجعات", { exact: true })).toBeVisible();
+  await expect(page.getByText("يستبعد الضريبة المحصلة")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "أكثر 5 منتجات مبيعاً بوحدة الأساس" })).toBeVisible();
+  const exportResponse = page.waitForResponse((response) => response.url().includes("/api/analytics/export.csv") && response.ok());
+  await page.getByRole("button", { name: "تصدير التقرير (CSV)" }).click();
+  const response = await exportResponse;
+  let csv = await response.text();
+  if (!csv) {
+    csv = await page.evaluate(async () => {
+      const downloaded = await fetch("/api/analytics/export.csv", { credentials: "include" });
+      return downloaded.text();
+    });
+  }
+  expect(csv).toContain("نوع العملية");
+  expect(csv).toContain("بيع");
+  expect(csv).toContain("استرجاع");
+});

@@ -1,6 +1,8 @@
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from core.decimals import DecimalInputError, accept_quantity
 
 
 class LoginIn(BaseModel):
@@ -9,7 +11,7 @@ class LoginIn(BaseModel):
 
 
 class ProductIn(BaseModel):
-    sku: str
+    sku: str = ""
     name: str
     category_id: Optional[int] = None
     cost_price: float
@@ -17,6 +19,7 @@ class ProductIn(BaseModel):
     stock_quantity: int
     reorder_level: int = 5
     supplier_id: Optional[int] = None
+    base_unit_name: Optional[str] = None
 
 
 class UnitIn(BaseModel):
@@ -27,9 +30,33 @@ class UnitIn(BaseModel):
     is_default: bool = False
 
 
+class BaseUnitIn(BaseModel):
+    unit_name: str
+
+
+class ConversionFactorIn(BaseModel):
+    """Exact conversion text. Invalid precision, zero, and negative values are HTTP 422."""
+
+    conversion_factor: str
+
+    @field_validator("conversion_factor", mode="before")
+    @classmethod
+    def require_exact_conversion_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("معامل التحويل يجب أن يكون نصًا عشريًا")
+        try:
+            parsed = accept_quantity(value)
+        except DecimalInputError as exc:
+            raise ValueError("معامل التحويل غير صالح أو يتجاوز 4 خانات عشرية") from exc
+        if parsed <= 0:
+            raise ValueError("معامل التحويل يجب أن يكون أكبر من صفر")
+        return value
+
+
 class CategoryIn(BaseModel):
     name: str
     description: str = ""
+    code: Optional[str] = None
 
 
 class CustomerIn(BaseModel):
@@ -62,6 +89,43 @@ class POItemIn(BaseModel):
 class PurchaseOrderIn(BaseModel):
     supplier_id: int
     items: List[POItemIn]
+
+
+class DecimalPOItemIn(BaseModel):
+    """Exact purchase line. Invalid precision is HTTP 422. Saving this line does not post stock."""
+
+    product_id: int
+    purchase_unit_id: int
+    quantity: str
+    conversion_factor: str
+    purchase_unit_cost: str
+
+    @field_validator("quantity", "conversion_factor", "purchase_unit_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("قيمة الشراء يجب أن تكون نصًا عشريًا")
+        return value
+
+
+class DecimalPurchaseOrderIn(BaseModel):
+    supplier_id: int
+    items: List[DecimalPOItemIn]
+
+
+class PurchasePreviewIn(BaseModel):
+    quantity: str
+    conversion_factor: str
+    purchase_unit_cost: str
+    product_id: Optional[int] = None
+    purchase_unit_id: Optional[int] = None
+
+    @field_validator("quantity", "conversion_factor", "purchase_unit_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if isinstance(value, bool) or not isinstance(value, str):
+            raise ValueError("قيمة الشراء يجب أن تكون نصًا عشريًا")
+        return value
 
 
 class StockIn(BaseModel):
@@ -116,6 +180,111 @@ class ReturnIn(BaseModel):
     notes: Optional[str] = None
 
 
+def _require_decimal_text(value):
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ValueError("القيمة يجب أن تكون نصًا عشريًا")
+    return value
+
+
+class DecimalSaleLineIn(BaseModel):
+    product_id: int
+    product_unit_id: int
+    quantity: str
+    conversion_factor: str
+    unit_price: str
+
+    @field_validator("quantity", "conversion_factor", "unit_price", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalSaleIn(BaseModel):
+    items: List[DecimalSaleLineIn]
+    discount: str = "0.00"
+    payment_method: str
+    customer_id: Optional[int] = None
+    posting_key: str
+
+    @field_validator("discount", mode="before")
+    @classmethod
+    def require_discount_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalSalePreviewIn(BaseModel):
+    quantity: str
+    conversion_factor: str
+    unit_price: str
+    average_cost: Optional[str] = None
+
+    @field_validator("quantity", "conversion_factor", "unit_price", "average_cost", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        if value is None:
+            return None
+        return _require_decimal_text(value)
+
+
+class DecimalCustomerReturnLineIn(BaseModel):
+    original_sale_item_id: int
+    quantity: str
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalCustomerReturnPreviewIn(BaseModel):
+    original_sale_id: int
+    items: List[DecimalCustomerReturnLineIn]
+    refund_method: str = "نفس طريقة الدفع الأصلية"
+
+
+class DecimalCustomerReturnIn(BaseModel):
+    original_sale_id: int
+    items: List[DecimalCustomerReturnLineIn]
+    posting_key: str
+    refund_method: str = "نفس طريقة الدفع الأصلية"
+
+
+class DecimalCartPreviewIn(BaseModel):
+    items: List[DecimalSaleLineIn]
+    discount: str = "0.00"
+
+    @field_validator("discount", mode="before")
+    @classmethod
+    def require_discount_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class DecimalAdjustmentIn(BaseModel):
+    new_quantity: str
+    reason: str
+    posting_key: str
+
+    @field_validator("new_quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
+class PostingKeyIn(BaseModel):
+    posting_key: str
+
+
+class DecimalPurchaseReturnIn(BaseModel):
+    purchase_order_item_id: int
+    quantity: str
+    posting_key: str
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def require_decimal_text(cls, value):
+        return _require_decimal_text(value)
+
+
 class UserIn(BaseModel):
     username: str
     password: str
@@ -126,3 +295,36 @@ class UserUpdate(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
     password: Optional[str] = None
+
+
+class ConfigurationLineIn(BaseModel):
+    product_unit_id: int
+    conversion_factor: Optional[str] = None
+    selling_price: Optional[str] = None
+    is_purchase_unit: bool = False
+    conversion_confirmed: bool = False
+
+
+class ConfigurationDraftIn(BaseModel):
+    base_unit_id: Optional[int] = None
+    physical_count_quantity: Optional[str] = None
+    physical_count_unit_id: Optional[int] = None
+    opening_cost: Optional[str] = None
+    zero_count_authorized: bool = False
+    zero_cost_authorized: bool = False
+    notes: Optional[str] = None
+    prepared_by: Optional[str] = None
+    lines: List[ConfigurationLineIn] = []
+
+
+class SellingPriceLineIn(BaseModel):
+    product_unit_id: int
+    selling_price: str
+
+
+class SellingPricesIn(BaseModel):
+    prices: List[SellingPriceLineIn]
+
+
+class ConfigurationNameIn(BaseModel):
+    name: str

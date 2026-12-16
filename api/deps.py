@@ -10,12 +10,19 @@ def get_db_path():
     return os.environ.get("STORE_DB_PATH", DEFAULT_DB_PATH)
 
 
+def unwrap_posting(result):
+    success, payload = result
+    if not success and isinstance(payload, dict) and payload.get("status_code") == 409:
+        raise HTTPException(status_code=409, detail=payload.get("detail") or "تعارض")
+    return unwrap(result)
+
+
 def unwrap(result):
     success, payload = result
     if not success:
         detail = payload if isinstance(payload, str) else "حدث خطأ"
         raise HTTPException(status_code=400, detail=detail)
-    if isinstance(payload, dict):
+    if isinstance(payload, (dict, list)):
         return payload
     if isinstance(payload, int):
         return {"ok": True, "id": payload}

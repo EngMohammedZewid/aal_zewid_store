@@ -385,6 +385,11 @@ class SuppliersView(tk.Frame):
             messagebox.showinfo("مستلم مسبقاً", f"أمر الشراء رقم #{po_id} مسجل كـ 'تم الاستلام' وتمت إضافة كمياته إلى المخزون مسبقاً.")
             return
 
+        from core.phase5_operations import operational_status
+
+        if not operational_status()["legacy_stock_writes"]:
+            messagebox.showerror("الاستلام متوقف", "استلام أوامر الشراء القديم متوقف أثناء التجميد وبعد اعتماد الرصيد العشري. استخدم استلام الوحدة العشرية من شاشة الويب.")
+            return
         if messagebox.askyesno("تأكيد الاستلام", f"هل تريد تسجيل أمر الشراء رقم #{po_id} كـ 'تم الاستلام'؟\nهذا الإجراء سيقوم تلقائياً بإضافة جميع كميات المنتجات المطلوبة في هذا الأمر إلى مخزون المتجر الفعلي."):
             s, m = mark_po_received(po_id)
             if s:

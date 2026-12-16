@@ -14,11 +14,16 @@ type Overview = {
   expenses_total: number;
   operating_result: number;
   profit_margin: number;
+  unvalued_sales_count?: number;
+  unvalued_sales_subtotal?: number;
+  valuation?: string;
+  purchase_return_variance?: number;
+  inventory_value?: number;
 };
 
 type Charts = {
   daily_sales: { labels: string[]; values: number[] };
-  top_products: { labels: string[]; values: number[] };
+  top_products: { labels: string[]; values: Array<number | string> };
 };
 
 export function AnalyticsPage() {
@@ -56,6 +61,10 @@ export function AnalyticsPage() {
     ["هامش الربح", `${money(overview.profit_margin)}%`],
     ["إجمالي المصروفات", money(overview.expenses_total)],
   ] : [];
+  if (overview?.valuation === "snapshot") {
+    cards.push(["قيمة المخزون العشري", money(overview.inventory_value || 0)]);
+    cards.push(["فرق سعر مرتجع الشراء", money(overview.purchase_return_variance || 0)]);
+  }
 
   return (
     <div>
@@ -63,7 +72,11 @@ export function AnalyticsPage() {
         <h1>التحليلات والتقارير</h1>
         <button className="btn btn-green" onClick={download}>تصدير التقرير (CSV)</button>
       </div>
-      <div className="note">تكلفة البضاعة المرتجعة تستخدم سعر تكلفة المنتج الحالي، وليس تكلفة تاريخية مخزنة وقت البيع.</div>
+      <div className="note">
+        {overview?.valuation !== "snapshot"
+          ? "التقرير الحالي يستخدم سعر التكلفة الحالي وكمية المخزون الصحيحة. تقرير التكلفة التاريخية العشرية غير مفعّل، وتكلفة البضاعة المرتجعة هنا ليست لقطة تاريخية."
+          : `المبيعات التاريخية بلا لقطة تكلفة: ${overview.unvalued_sales_count} فاتورة بإجمالي ${money(overview.unvalued_sales_subtotal ?? 0)}. الربح الظاهر يستخدم لقطة التكلفة ويستبعد الضريبة المحصلة.`}
+      </div>
       <div className="cards">{cards.map(([label, value]) => <div className="card" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       <div className="charts">
         <section className="panel">
@@ -73,7 +86,7 @@ export function AnalyticsPage() {
           </ResponsiveContainer>
         </section>
         <section className="panel">
-          <h2>أكثر 5 منتجات مبيعاً بعد الاسترجاع</h2>
+          <h2>أكثر 5 منتجات مبيعاً بوحدة الأساس</h2>
           <ResponsiveContainer width="100%" height={280}>
             <BarChart data={top} layout="vertical"><CartesianGrid strokeDasharray="3 3" /><XAxis type="number" /><YAxis type="category" dataKey="label" width={120} /><Tooltip /><Bar dataKey="value" fill="#16a34a" /></BarChart>
           </ResponsiveContainer>

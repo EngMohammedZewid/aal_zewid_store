@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
+import { purchaseQuantityError } from "../decimalPolicy";
 import { Modal } from "../components/Modal";
 import {
   EXPENSE_CATEGORIES,
@@ -13,8 +14,18 @@ import {
   unitLabel,
 } from "../constants";
 
-type Product = { id: number; sku: string; name: string; selling_price: number; category_name: string | null; stock_quantity: number };
-type Unit = { id: number; unit_name: string; selling_price: number; pieces_per_unit: number; is_default: number };
+type Product = {
+  id: number;
+  sku: string;
+  name: string;
+  selling_price: number;
+  category_name: string | null;
+  stock_quantity: number;
+  inventory_authority?: string;
+  on_hand_label?: string;
+};
+type Unit = { id: number; unit_name: string; selling_price: number; pieces_per_unit: number; is_default: number; conversion_factor_decimal?: string | null };
+type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
 type Customer = { id: number; name: string; phone: string | null };
 type CartLine = {
   key: string;
@@ -23,7 +34,10 @@ type CartLine = {
   name: string;
   unit_name: string;
   quantity: number;
+  quantity_text: string;
+  conversion_factor: string;
   unit_price: number;
+  price_text: string;
 };
 type Session = { id: number; opened_at: string; opening_balance: number; status: string; opening_notes?: string | null };
 type Summary = {
@@ -46,12 +60,27 @@ type Returnable = {
   id: number;
   product_name: string;
   sku: string;
-  quantity: number;
-  returned_quantity: number;
-  available_return_quantity: number;
-  unit_price: number;
+  quantity: number | null;
+  quantity_label?: string | null;
+  returned_quantity: number | string;
+  available_return_quantity: number | string;
+  unit_price: number | string;
+  line_source?: string;
+  unit_name?: string;
 };
 type Expense = { id: number; expense_date: string; category: string; description: string; amount: number; payment_method: string; notes?: string | null; reference_number?: string | null };
+
+function addQuantityText(left: string, right: string) {
+  const scale = 10000;
+  const scaled = (value: string) => {
+    const [whole, fraction = ""] = value.split(".");
+    return Number(whole || "0") * scale + Number((fraction + "0000").slice(0, 4));
+  };
+  const sum = scaled(left) + scaled(right);
+  const whole = Math.trunc(sum / scale);
+  const fraction = String(Math.abs(sum % scale)).padStart(4, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
+}
 
 export function PosPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -78,6 +107,10 @@ export function PosPage() {
   const [customerModal, setCustomerModal] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [report, setReport] = useState<Summary | null>(null);
+  const [mode, setMode] = useState<OperationMode | null>(null);
+  const [cartPreview, setCartPreview] = useState<{ tax_decimal: string; total_decimal: string; stock: Array<{ product_id: number; deduction_decimal: string; remaining_decimal: string }> } | null>(null);
+  const decimalPosting = Boolean(mode?.decimal_posting);
+  const canSell = Boolean(mode?.legacy_stock_writes || mode?.decimal_posting);
 
   async function loadSession() {
     const payload = await api<{ session: Session | null; summary: Summary | null }>("/api/pos/session");
@@ -100,6 +133,7 @@ export function PosPage() {
   useEffect(() => {
     loadCatalog();
     loadSession();
+    api<OperationMode>("/api/operations/mode").then(setMode).catch(() => setMode(null));
   }, []);
 
   const filtered = useMemo(() => {
@@ -130,17 +164,30 @@ export function PosPage() {
     if (!selectedProduct || unitId == null) return;
     const unit = units.find((item) => item.id === unitId);
     if (!unit) return;
-    const quantity = Number(qty);
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      setError("الكمية غير صحيحة");
+    const quantityText = qty.trim();
+    const quantity = Number(quantityText);
+    if (decimalPosting) {
+      const quantityError = purchaseQuantityError(quantityText);
+      if (quantityError || !unit.conversion_factor_decimal) {
+        setError(quantityError || "معامل التحويل العشري المعتمد مطلوب قبل البيع.");
+        return;
+      }
+    } else if (!Number.isInteger(quantity) || quantity <= 0) {
+      setError("الكمية غير صحيحة. نقطة البيع القديمة تقبل أعدادًا صحيحة فقط.");
       return;
     }
     setError("");
+    setCartPreview(null);
+    const priceText = unit.selling_price.toFixed(2);
     setCart((current) => {
       const key = `${selectedProduct.id}-${unit.id}`;
       const existing = current.find((line) => line.key === key);
+      if (existing && !decimalPosting) {
+        return current.map((line) => line.key === key ? { ...line, quantity: line.quantity + quantity, quantity_text: String(line.quantity + quantity) } : line);
+      }
       if (existing) {
-        return current.map((line) => line.key === key ? { ...line, quantity: line.quantity + quantity } : line);
+        const quantityTextSum = addQuantityText(existing.quantity_text, quantityText);
+        return current.map((line) => line.key === key ? { ...line, quantity: Number(quantityTextSum), quantity_text: quantityTextSum } : line);
       }
       return [...current, {
         key,
@@ -149,7 +196,10 @@ export function PosPage() {
         name: selectedProduct.name,
         unit_name: unit.unit_name,
         quantity,
+        quantity_text: quantityText,
+        conversion_factor: unit.conversion_factor_decimal || String(unit.pieces_per_unit || 1),
         unit_price: unit.selling_price,
+        price_text: priceText,
       }];
     });
   }
@@ -158,32 +208,77 @@ export function PosPage() {
     setCart((current) => current.flatMap((line) => {
       if (line.key !== key) return [line];
       const quantity = line.quantity + delta;
-      return quantity <= 0 ? [] : [{ ...line, quantity }];
+      return quantity <= 0 ? [] : [{ ...line, quantity, quantity_text: String(quantity) }];
     }));
+  }
+
+  function decimalPayload() {
+    return {
+      customer_id: customerId ? Number(customerId) : genericId,
+      discount: discountValue.toFixed(2),
+      payment_method: payment,
+      items: cart.map((line) => ({
+        product_id: line.product_id,
+        product_unit_id: line.product_unit_id,
+        quantity: line.quantity_text,
+        conversion_factor: line.conversion_factor,
+        unit_price: line.price_text,
+      })),
+    };
+  }
+
+  async function previewCart() {
+    if (!decimalPosting) return;
+    try {
+      const preview = await api<{ tax_decimal: string; total_decimal: string; stock: Array<{ product_id: number; deduction_decimal: string; remaining_decimal: string }> }>("/api/pos/decimal-sales/cart-preview", {
+        method: "POST",
+        body: JSON.stringify(decimalPayload()),
+      });
+      setCartPreview(preview);
+      setError("");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "تعذر معاينة الفاتورة");
+    }
   }
 
   async function checkout() {
     setError("");
     setNotice("");
+    if (!canSell) {
+      setError(mode?.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. لا يمكن البيع حتى يكتمل التحويل." : "البيع العشري غير متاح حتى تتوافق حالة التحويل مع مؤشرات التشغيل.");
+      return;
+    }
+    if (decimalPosting && !cartPreview) {
+      setError("اعرض معاينة الخادم قبل تأكيد الفاتورة. الإجمالي المعتمد هو إجمالي المعاينة.");
+      return;
+    }
     try {
-      const result = await api<{ id: number }>("/api/pos/sales", {
-        method: "POST",
-        body: JSON.stringify({
-          customer_id: customerId ? Number(customerId) : genericId,
-          discount: discountValue,
-          tax_amount: tax,
-          total_amount: total,
-          payment_method: payment,
-          items: cart.map((line) => ({
-            product_id: line.product_id,
-            product_unit_id: line.product_unit_id,
-            quantity: line.quantity,
-            unit_price: line.unit_price,
-          })),
-        }),
-      });
-      setNotice(`تم إصدار الفاتورة رقم #${result.id} بمبلغ ${money(total)}`);
+      const result = decimalPosting
+        ? await api<{ sale_id: number; total_decimal: string }>("/api/pos/decimal-sales", {
+          method: "POST",
+          body: JSON.stringify({ ...decimalPayload(), posting_key: crypto.randomUUID() }),
+        })
+        : await api<{ id: number }>("/api/pos/sales", {
+          method: "POST",
+          body: JSON.stringify({
+            customer_id: customerId ? Number(customerId) : genericId,
+            discount: discountValue,
+            tax_amount: tax,
+            total_amount: total,
+            payment_method: payment,
+            items: cart.map((line) => ({
+              product_id: line.product_id,
+              product_unit_id: line.product_unit_id,
+              quantity: line.quantity,
+              unit_price: line.unit_price,
+            })),
+          }),
+        });
+      const saleId = "sale_id" in result ? result.sale_id : result.id;
+      const postedTotal = "total_decimal" in result ? result.total_decimal : money(total);
+      setNotice(`تم إصدار الفاتورة رقم #${saleId} بمبلغ ${postedTotal}`);
       setCart([]);
+      setCartPreview(null);
       setDiscount("0");
       await loadSession();
       await loadCatalog();
@@ -250,13 +345,13 @@ export function PosPage() {
                 <tr key={line.key}>
                   <td>{line.name}</td>
                   <td>{unitLabel(line.unit_name)}</td>
-                  <td>{line.quantity}</td>
+                  <td>{decimalPosting ? <input aria-label="كمية السلة" value={line.quantity_text} inputMode="decimal" onChange={(event) => { setCartPreview(null); setCart((current) => current.map((item) => item.key === line.key ? { ...item, quantity_text: event.target.value, quantity: Number(event.target.value) } : item)); }} /> : line.quantity}</td>
                   <td>{money(line.unit_price)}</td>
                   <td>{money(line.quantity * line.unit_price)}</td>
                   <td>
-                    <button className="btn btn-muted" onClick={() => updateLine(line.key, 1)}>+</button>
-                    <button className="btn btn-muted" onClick={() => updateLine(line.key, -1)}>-</button>
-                    <button className="btn btn-danger" onClick={() => setCart(cart.filter((item) => item.key !== line.key))}>حذف</button>
+                    {!decimalPosting && <button className="btn btn-muted" onClick={() => updateLine(line.key, 1)}>+</button>}
+                    {!decimalPosting && <button className="btn btn-muted" onClick={() => updateLine(line.key, -1)}>-</button>}
+                    <button className="btn btn-danger" onClick={() => { setCart(cart.filter((item) => item.key !== line.key)); setCartPreview(null); }}>حذف</button>
                   </td>
                 </tr>
               ))}
@@ -266,14 +361,17 @@ export function PosPage() {
             <div><span>المجموع الفرعي</span><strong>{money(subtotal)}</strong></div>
             <div><span>الضريبة 8%</span><strong>{money(tax)}</strong></div>
             <label>خصم إضافي<input type="number" step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} /></label>
-            <div className="final"><span>الإجمالي</span><span>{money(total)}</span></div>
+            <div className="final"><span>الإجمالي</span><span>{decimalPosting && cartPreview ? cartPreview.total_decimal : money(total)}</span></div>
+            {cartPreview && <p className="note">معاينة الخادم: الضريبة {cartPreview.tax_decimal} — الإجمالي {cartPreview.total_decimal} — الخصم من المخزون {cartPreview.stock.map((line) => line.deduction_decimal).join("، ")}</p>}
           </div>
           <label>طريقة الدفع
             <select value={payment} onChange={(event) => setPayment(event.target.value)}>
               {PAYMENT_METHODS.map((method) => <option key={method}>{method}</option>)}
             </select>
           </label>
-          <button className="btn btn-green" style={{ marginTop: 12, width: "100%" }} disabled={!session || cart.length === 0} onClick={checkout}>تأكيد العملية</button>
+          {decimalPosting && <button className="btn btn-muted" style={{ marginTop: 12, width: "100%" }} disabled={!session || cart.length === 0} onClick={previewCart}>معاينة الضريبة والخصم والمخزون</button>}
+          <button className="btn btn-green" style={{ marginTop: 12, width: "100%" }} disabled={!session || !canSell || cart.length === 0} onClick={checkout}>تأكيد العملية</button>
+          {!canSell && mode && <p className="note">{mode.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. البيع متوقف حتى اعتماد الرصيد العشري." : "البيع العشري غير متاح في هذا الوضع."}</p>}
         </section>
         <section className="panel">
           <h2>الكتالوج</h2>
@@ -284,7 +382,7 @@ export function PosPage() {
               <tbody>
                 {filtered.map((product) => (
                   <tr key={product.id} className={`clickable ${selectedProduct?.id === product.id ? "selected" : ""}`} onClick={() => chooseProduct(product)}>
-                    <td>{product.sku}</td><td>{product.name}</td><td>{money(product.selling_price)}</td><td>{product.stock_quantity}</td>
+                    <td>{product.sku}</td><td>{product.name}</td><td>{money(product.selling_price)}</td><td>{product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td>
                   </tr>
                 ))}
               </tbody>
@@ -296,9 +394,12 @@ export function PosPage() {
               <select value={unitId ?? ""} onChange={(event) => setUnitId(Number(event.target.value))}>
                 {units.map((unit) => <option key={unit.id} value={unit.id}>{unitLabel(unit.unit_name)} — {money(unit.selling_price)}</option>)}
               </select>
-              <input type="number" min={1} value={qty} onChange={(event) => setQty(event.target.value)} />
+              <input type={decimalPosting ? "text" : "number"} inputMode={decimalPosting ? "decimal" : undefined} min={decimalPosting ? undefined : 1} step={decimalPosting ? undefined : 1} value={qty} onChange={(event) => setQty(event.target.value)} />
               <button className="btn btn-primary" onClick={addToCart}>إضافة للسلة</button>
             </div>
+          )}
+          {selectedProduct && !decimalPosting && (
+            <p className="note">{mode?.legacy_stock_writes ? "نقطة البيع تعمل على الكميات الصحيحة. البيع الكسري لا يُستخدم إلا بعد اعتماد الرصيد العشري." : "لا يمكن البيع أثناء هذا الوضع."}</p>
           )}
         </section>
       </div>
@@ -436,7 +537,7 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
   const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [refundMethod, setRefundMethod] = useState(RETURN_REFUND_METHODS[3]);
   const [reason, setReason] = useState(RETURN_REASONS[0]);
-  const [preview, setPreview] = useState<{ totals: { total_amount: number; tax_amount: number; discount_amount: number; subtotal: number } } | null>(null);
+  const [preview, setPreview] = useState<{ totals: { total_amount: number; tax_amount: number; discount_amount: number; subtotal: number }; decimal?: { lines: Array<{ remaining_quantity_decimal: string }> } } | null>(null);
 
   async function lookup() {
     try {
@@ -449,17 +550,39 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
     }
   }
 
-  function payloadItems() {
+  function legacyItems() {
     return items
+      .filter((item) => item.line_source !== "decimal")
       .map((item) => ({ original_sale_item_id: item.id, quantity: Number(quantities[item.id] || 0) }))
       .filter((item) => item.quantity > 0);
   }
 
+  function decimalItems() {
+    return items
+      .filter((item) => item.line_source === "decimal")
+      .map((item) => ({ original_sale_item_id: item.id, quantity: (quantities[item.id] || "").trim() }))
+      .filter((item) => item.quantity !== "" && item.quantity !== "0");
+  }
+
   async function previewReturn() {
     try {
+      const decimal = decimalItems();
+      const legacy = legacyItems();
+      if (legacy.length > 0 && decimal.length > 0) {
+        onError("ارجع الأصناف العشرية والأصناف القديمة في عمليتين منفصلتين.");
+        return;
+      }
+      if (decimal.length > 0) {
+        const result = await api<{ total_decimal: string; tax_decimal: string; discount_decimal: string; subtotal_decimal: string; lines: Array<{ remaining_quantity_decimal: string }> }>("/api/pos/decimal-returns/preview", {
+          method: "POST",
+          body: JSON.stringify({ original_sale_id: Number(saleId), refund_method: refundMethod, items: decimal }),
+        });
+        setPreview({ totals: { total_amount: Number(result.total_decimal), tax_amount: Number(result.tax_decimal), discount_amount: Number(result.discount_decimal), subtotal: Number(result.subtotal_decimal) }, decimal: result });
+        return;
+      }
       const result = await api<{ totals: { total_amount: number; tax_amount: number; discount_amount: number; subtotal: number } }>("/api/pos/returns/preview", {
         method: "POST",
-        body: JSON.stringify({ original_sale_id: Number(saleId), refund_method: refundMethod, reason, items: payloadItems() }),
+        body: JSON.stringify({ original_sale_id: Number(saleId), refund_method: refundMethod, reason, items: legacy }),
       });
       setPreview(result);
     } catch (err) {
@@ -469,11 +592,30 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
 
   async function commit() {
     try {
-      const result = await api<{ id: number }>("/api/pos/returns", {
-        method: "POST",
-        body: JSON.stringify({ original_sale_id: Number(saleId), refund_method: refundMethod, reason, items: payloadItems() }),
-      });
-      onDone(`تم إصدار فاتورة الاسترجاع #${result.id}`);
+      const legacy = legacyItems();
+      const decimal = decimalItems();
+      if (legacy.length > 0 && decimal.length > 0) {
+        onError("ارجع الأصناف العشرية والأصناف القديمة في عمليتين منفصلتين.");
+        return;
+      }
+      if (decimal.length > 0) {
+        const result = await api<{ return_id?: number; id?: number }>("/api/pos/decimal-returns", {
+          method: "POST",
+          body: JSON.stringify({
+            original_sale_id: Number(saleId),
+            refund_method: refundMethod,
+            posting_key: crypto.randomUUID(),
+            items: decimal,
+          }),
+        });
+        onDone(`تم إصدار مرتجع عشري #${result.return_id ?? result.id ?? ""}`);
+      } else {
+        const result = await api<{ id: number }>("/api/pos/returns", {
+          method: "POST",
+          body: JSON.stringify({ original_sale_id: Number(saleId), refund_method: refundMethod, reason, items: legacy }),
+        });
+        onDone(`تم إصدار فاتورة الاسترجاع #${result.id}`);
+      }
       onClose();
     } catch (err) {
       onError(err instanceof ApiError ? err.message : "تعذر حفظ الاسترجاع");
@@ -492,11 +634,11 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
         <tbody>
           {items.map((item) => (
             <tr key={item.id}>
-              <td>[{item.sku}] {item.product_name}</td>
-              <td>{item.quantity}</td>
+              <td>[{item.sku}] {item.product_name}{item.unit_name ? ` — ${item.unit_name}` : ""}</td>
+              <td>{item.quantity_label ?? item.quantity}</td>
               <td>{item.returned_quantity}</td>
               <td>{item.available_return_quantity}</td>
-              <td><input type="number" min={0} max={item.available_return_quantity} value={quantities[item.id] || ""} onChange={(event) => setQuantities({ ...quantities, [item.id]: event.target.value })} /></td>
+              <td><input type={item.line_source === "decimal" ? "text" : "number"} inputMode={item.line_source === "decimal" ? "decimal" : undefined} min={item.line_source === "decimal" ? undefined : 0} max={item.line_source === "decimal" ? undefined : Number(item.available_return_quantity)} value={quantities[item.id] || ""} onChange={(event) => setQuantities({ ...quantities, [item.id]: event.target.value })} /></td>
             </tr>
           ))}
         </tbody>
@@ -508,7 +650,7 @@ function ReturnDialog({ onClose, onError, onDone }: { onClose: () => void; onErr
         <label>السبب
           <select value={reason} onChange={(event) => setReason(event.target.value)}>{RETURN_REASONS.map((item) => <option key={item}>{item}</option>)}</select>
         </label>
-        {preview && <p>المسترجع: {money(preview.totals.total_amount)} (ضريبة {money(preview.totals.tax_amount)} / خصم {money(preview.totals.discount_amount)})</p>}
+        {preview && <p>المسترجع: {money(preview.totals.total_amount)} (ضريبة {money(preview.totals.tax_amount)} / خصم {money(preview.totals.discount_amount)}){preview.decimal ? ` — المتبقي بعد المرتجع: ${preview.decimal.lines.map((line) => line.remaining_quantity_decimal).join("، ")}` : ""}</p>}
         <div className="actions">
           <button className="btn btn-muted" onClick={previewReturn}>معاينة</button>
           <button className="btn btn-primary" onClick={commit}>اعتماد الاسترجاع</button>

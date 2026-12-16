@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.deps import get_current_user, get_db_path, require_manager, unwrap
-from api.schemas import CategoryIn, ProductIn, StockIn, UnitIn
+from api.deps import get_current_user, get_db_path, require_manager, unwrap, unwrap_posting
+from api.schemas import BaseUnitIn, CategoryIn, ConversionFactorIn, DecimalAdjustmentIn, ProductIn, StockIn, UnitIn
 from core.db import (
     add_category,
     add_product,
@@ -13,7 +13,10 @@ from core.db import (
     get_all_suppliers,
     get_low_stock_products,
     get_product_units,
+    get_unit_configuration,
     search_products,
+    set_product_base_unit,
+    set_unit_conversion_factor,
     update_product,
 )
 
@@ -39,6 +42,28 @@ def list_units(product_id: int, user=Depends(get_current_user)):
     return get_product_units(product_id, db_path=get_db_path())
 
 
+@router.get("/products/{product_id}/unit-configuration")
+def unit_configuration(product_id: int, user=Depends(get_current_user)):
+    return unwrap(get_unit_configuration(product_id, db_path=get_db_path()))
+
+
+@router.put("/products/{product_id}/base-unit")
+def save_base_unit(product_id: int, body: BaseUnitIn, user=Depends(require_manager)):
+    return unwrap(set_product_base_unit(product_id, body.unit_name, db_path=get_db_path()))
+
+
+@router.put("/products/{product_id}/units/{product_unit_id}/conversion")
+def save_conversion(product_id: int, product_unit_id: int, body: ConversionFactorIn, user=Depends(require_manager)):
+    """Persist one exact conversion. ConversionFactorIn rejects invalid values with HTTP 422."""
+    configuration = get_unit_configuration(product_id, db_path=get_db_path())
+    if not configuration[0]:
+        return unwrap(configuration)
+    unit_ids = {unit["id"] for unit in configuration[1]["units"]}
+    if product_unit_id not in unit_ids:
+        raise HTTPException(status_code=404, detail="وحدة المنتج غير موجودة")
+    return unwrap(set_unit_conversion_factor(product_unit_id, body.conversion_factor, db_path=get_db_path()))
+
+
 @router.post("/products")
 def create_product(body: ProductIn, user=Depends(require_manager)):
     return unwrap(
@@ -52,6 +77,7 @@ def create_product(body: ProductIn, user=Depends(require_manager)):
             body.reorder_level,
             _empty_to_none(body.supplier_id),
             db_path=get_db_path(),
+            base_unit_name=body.base_unit_name,
         )
     )
 
@@ -86,6 +112,22 @@ def set_stock(product_id: int, body: StockIn, user=Depends(require_manager)):
     return unwrap(adjust_stock(product_id, body.new_quantity, db_path=get_db_path()))
 
 
+@router.post("/products/{product_id}/decimal-adjustment")
+def adjust_decimal_stock(product_id: int, body: DecimalAdjustmentIn, user=Depends(require_manager)):
+    from core.phase5_operations import post_stock_adjustment
+
+    return unwrap_posting(
+        post_stock_adjustment(
+            product_id,
+            body.new_quantity,
+            body.reason,
+            body.posting_key,
+            get_db_path(),
+            user_id=user["id"],
+        )
+    )
+
+
 @router.post("/products/{product_id}/units")
 def save_unit(product_id: int, body: UnitIn, user=Depends(require_manager)):
     return unwrap(
@@ -108,7 +150,14 @@ def list_categories(user=Depends(get_current_user)):
 
 @router.post("/categories")
 def create_category(body: CategoryIn, user=Depends(require_manager)):
-    return unwrap(add_category(body.name.strip(), body.description.strip(), db_path=get_db_path()))
+    return unwrap(add_category(body.name.strip(), body.description.strip(), db_path=get_db_path(), code=body.code))
+
+
+@router.get("/categories/{category_id}/next-sku")
+def next_category_sku(category_id: int, user=Depends(require_manager)):
+    from core.phase6_catalog import preview_category_sku
+
+    return unwrap(preview_category_sku(category_id, get_db_path()))
 
 
 @router.get("/suppliers/options")
