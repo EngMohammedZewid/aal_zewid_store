@@ -10,24 +10,25 @@ class LoginIn(BaseModel):
     password: str
 
 
-class ProductIn(BaseModel):
-    sku: str = ""
-    name: str
-    category_id: Optional[int] = None
-    cost_price: float
-    selling_price: float
-    stock_quantity: int
-    reorder_level: int = 5
-    supplier_id: Optional[int] = None
-    base_unit_name: Optional[str] = None
-
-
 class UnitIn(BaseModel):
     unit_name: str
     pieces_per_unit: float
     cost_price: Optional[float] = None
     selling_price: Optional[float] = None
     is_default: bool = False
+
+
+class ProductIn(BaseModel):
+    sku: str = ""
+    name: str
+    category_id: Optional[int] = None
+    cost_price: float
+    selling_price: float
+    stock_quantity: int = 0
+    reorder_level: int = 5
+    supplier_id: Optional[int] = None
+    base_unit_name: Optional[str] = None
+    units: Optional[List[UnitIn]] = None
 
 
 class BaseUnitIn(BaseModel):
