@@ -61,6 +61,28 @@ def normalize_category_code(code):
     return text
 
 
+def highest_category_sequences(cursor, codes):
+    """Return ``{code: highest CODE#### number}`` for the given codes, 0 when unused."""
+    highest = {code: 0 for code in codes if code}
+    if not highest:
+        return highest
+    cursor.execute("SELECT sku FROM products")
+    for row in cursor.fetchall():
+        sku = str(row["sku"] or "")
+        for code in highest:
+            suffix = sku[len(code):]
+            if sku.startswith(code) and len(suffix) == SEQUENCE_WIDTH and suffix.isdigit():
+                highest[code] = max(highest[code], int(suffix))
+    return highest
+
+
+def next_sku_for_code(code, highest):
+    number = highest + 1
+    if number > 10**SEQUENCE_WIDTH - 1:
+        return None
+    return f"{code}{number:0{SEQUENCE_WIDTH}d}"
+
+
 def allocate_category_sku(cursor, category_id):
     """Return the next ``CODE0001`` SKU. The caller must already hold the write lock."""
     from core.db import _column_exists
@@ -74,21 +96,10 @@ def allocate_category_sku(cursor, category_id):
     code = normalize_category_code(row["code"] if row is not None else None)
     if code is None:
         return None, "أدخل SKU يدوياً أو اختر تصنيفاً له رمز حروف."
-    cursor.execute("SELECT sku FROM products")
-    prefix = code
-    width = SEQUENCE_WIDTH
-    highest = 0
-    for existing in cursor.fetchall():
-        sku = str(existing["sku"] or "")
-        if not sku.startswith(prefix):
-            continue
-        suffix = sku[len(prefix):]
-        if len(suffix) == width and suffix.isdigit():
-            highest = max(highest, int(suffix))
-    number = highest + 1
-    if number > 10**width - 1:
+    sku = next_sku_for_code(code, highest_category_sequences(cursor, [code])[code])
+    if sku is None:
         return None, "تسلسل هذا التصنيف اكتمل."
-    return f"{prefix}{number:0{width}d}", None
+    return sku, None
 
 
 def preview_category_sku(category_id, db_path):
