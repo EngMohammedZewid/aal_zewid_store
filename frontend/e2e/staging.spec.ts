@@ -13,16 +13,19 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
 
   await page.getByRole("link", { name: "المخزون والمنتجات" }).click();
   await page.getByRole("button", { name: "إدارة التصنيفات" }).click();
-  await page.getByPlaceholder("رمز التصنيف").fill("SH");
-  await page.getByPlaceholder("اسم التصنيف").fill("Paper");
-  await page.getByRole("button", { name: "إضافة التصنيف" }).click();
-  await expect(page.getByRole("cell", { name: "SH" })).toBeVisible();
-  await page.getByRole("button", { name: "إغلاق" }).click();
+  const categoriesModal = page.locator(".modal").filter({ hasText: "تصنيفات المنتجات" });
+  await categoriesModal.getByLabel("الرمز").fill("SH");
+  await categoriesModal.getByLabel("اسم التصنيف").fill("Paper");
+  await categoriesModal.getByRole("button", { name: "إضافة" }).click();
+  await expect(categoriesModal.getByRole("status")).toContainText("Paper");
+  await expect(categoriesModal.getByRole("cell", { name: "SH", exact: true })).toBeVisible();
+  await expect(categoriesModal.getByRole("cell", { name: "SH0001" })).toBeVisible();
+  await categoriesModal.getByRole("button", { name: "إغلاق" }).click();
 
   await page.getByRole("button", { name: "إضافة منتج جديد" }).click();
   const productModal = page.locator(".modal").filter({ hasText: "إضافة منتج" });
   await productModal.getByLabel("اسم المنتج").fill("Staging Sheet");
-  await productModal.getByLabel("التصنيف").selectOption({ label: "Paper" });
+  await productModal.getByLabel("التصنيف").selectOption({ label: "Paper — SH" });
   await productModal.getByLabel("سعر التكلفة").fill("10");
   await productModal.getByLabel("سعر البيع").fill("20");
   await productModal.getByLabel("حد التنبيه").fill("1");
