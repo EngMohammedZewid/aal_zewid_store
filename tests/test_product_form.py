@@ -1,4 +1,5 @@
 import os
+import secrets
 import tempfile
 import unittest
 
@@ -119,13 +120,14 @@ class ProductApiTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         os.environ["STORE_DB_PATH"] = os.path.join(self.temp_dir.name, "api.db")
-        os.environ["STORE_MANAGER_PASSWORD"] = "manager123"
-        os.environ["STORE_CASHIER_PASSWORD"] = "cashier123"
+        manager_password = secrets.token_urlsafe(12)
+        os.environ["STORE_MANAGER_PASSWORD"] = manager_password
+        os.environ["STORE_CASHIER_PASSWORD"] = secrets.token_urlsafe(12)
         from api.app import create_app
 
         self.client = TestClient(create_app())
         self.client.__enter__()
-        response = self.client.post("/api/auth/login", json={"username": "manager", "password": "manager123"})
+        response = self.client.post("/api/auth/login", json={"username": "manager", "password": manager_password})
         self.assertEqual(response.status_code, 200, response.text)
 
     def tearDown(self):
