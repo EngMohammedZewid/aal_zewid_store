@@ -31,21 +31,22 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await productModal.getByLabel("حد التنبيه").fill("1");
   await expect(productModal.getByLabel("الكمية")).toHaveAttribute("readonly", "");
   await productModal.getByLabel("الوحدة الأساسية").selectOption("Sheet");
-  await productModal.locator("select").nth(3).selectOption("Piece");
-  await productModal.getByPlaceholder("سعر الوحدة").fill("8");
-  await productModal.getByPlaceholder("معامل التحويل العشري").fill("0.2500");
-  await productModal.getByRole("button", { name: "حفظ", exact: true }).click();
-  await expect(productModal.getByText("تم حفظ المنتج بنجاح")).toBeVisible();
-  await productModal.getByRole("button", { name: "إغلاق" }).click();
+  await productModal.getByRole("button", { name: "إضافة وحدة" }).click();
+  await productModal.getByLabel("الوحدة", { exact: true }).nth(1).selectOption("Piece");
+  await productModal.getByLabel("عدد القطع").nth(1).fill("1");
+  await productModal.getByLabel("سعر بيع الوحدة").fill("8");
+  await productModal.getByLabel("معامل التحويل العشري").fill("0.2500");
+  await productModal.getByRole("button", { name: "حفظ المنتج" }).click();
+  await expect(page.getByRole("status")).toContainText("Staging Sheet");
   await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
 
   await page.getByRole("cell", { name: "Staging Sheet" }).click();
   await page.getByRole("button", { name: "تعديل المحدد" }).click();
-  const editModal = page.locator(".modal").filter({ hasText: "تعديل منتج" });
+  const editModal = page.locator(".modal").filter({ hasText: "تعديل «Staging Sheet»" });
   await editModal.getByLabel("اسم المنتج").fill("Staging Sheet Revised");
   await expect(editModal.getByLabel("سعر التكلفة")).toHaveAttribute("readonly", "");
   await expect(editModal.getByLabel("الكمية")).toHaveAttribute("readonly", "");
-  await editModal.getByRole("button", { name: "حفظ", exact: true }).click();
+  await editModal.getByRole("button", { name: "حفظ التعديلات" }).click();
   await expect(page.getByRole("cell", { name: "Staging Sheet Revised" })).toBeVisible();
 
   await page.getByRole("link", { name: "المورّدون والمشتريات" }).click();

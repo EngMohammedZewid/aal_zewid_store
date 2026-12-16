@@ -1280,26 +1280,180 @@ def _begin_legacy_stock_write(cursor, db_path):
     return None
 
 
-def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None):
+PRODUCT_NAME_MAX_LENGTH = 120
+PRODUCT_SKU_MAX_LENGTH = 40
+PRODUCT_PRICE_MAX = 10_000_000
+PRODUCT_QUANTITY_MAX = 10_000_000
+
+
+def _parse_money_field(value, label):
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, AttributeError):
+        return None, f"قيمة {label} غير صحيحة."
+    if not amount.is_finite():
+        return None, f"قيمة {label} غير صحيحة."
+    if amount < 0:
+        return None, f"لا يمكن أن تكون قيمة {label} سالبة."
+    if amount > PRODUCT_PRICE_MAX:
+        return None, f"قيمة {label} أكبر من الحد المسموح."
+    return float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)), None
+
+
+def _parse_count_field(value, label):
+    try:
+        number = Decimal(str(value if value not in (None, "") else 0).strip())
+    except (InvalidOperation, ValueError, AttributeError):
+        return None, f"قيمة {label} غير صحيحة."
+    if not number.is_finite() or number != number.to_integral_value():
+        return None, f"قيمة {label} يجب أن تكون رقماً صحيحاً."
+    if number < 0:
+        return None, f"لا يمكن أن تكون قيمة {label} سالبة."
+    if number > PRODUCT_QUANTITY_MAX:
+        return None, f"قيمة {label} أكبر من الحد المسموح."
+    return int(number), None
+
+
+def _validate_product_input(cursor, product_id, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required):
+    """Return cleaned product fields, or an Arabic message naming the first invalid field."""
+    clean_name = " ".join(str(name or "").split())
+    if not clean_name:
+        return None, "اسم المنتج مطلوب."
+    if len(clean_name) > PRODUCT_NAME_MAX_LENGTH:
+        return None, f"اسم المنتج أطول من {PRODUCT_NAME_MAX_LENGTH} حرفاً."
+    clean_sku = str(sku or "").strip()
+    if not clean_sku and sku_required:
+        return None, "SKU مطلوب."
+    if clean_sku:
+        if any(character.isspace() for character in clean_sku):
+            return None, "SKU لا يجب أن يحتوي على مسافات."
+        if len(clean_sku) > PRODUCT_SKU_MAX_LENGTH:
+            return None, f"SKU أطول من {PRODUCT_SKU_MAX_LENGTH} حرفاً."
+        cursor.execute(
+            "SELECT id, name FROM products WHERE lower(sku) = lower(?) AND id IS NOT ?",
+            (clean_sku, product_id),
+        )
+        clash = cursor.fetchone()
+        if clash is not None:
+            return None, f"SKU «{clean_sku}» مستخدم للمنتج «{clash['name']}»."
+    if category_id is not None:
+        cursor.execute("SELECT 1 FROM categories WHERE id=?", (category_id,))
+        if cursor.fetchone() is None:
+            return None, "التصنيف المختار غير موجود."
+    if supplier_id is not None:
+        cursor.execute("SELECT 1 FROM suppliers WHERE id=?", (supplier_id,))
+        if cursor.fetchone() is None:
+            return None, "المورّد المختار غير موجود."
+    cost, error = _parse_money_field(cost_price, "سعر التكلفة")
+    if error:
+        return None, error
+    selling, error = _parse_money_field(selling_price, "سعر البيع")
+    if error:
+        return None, error
+    stock, error = _parse_count_field(stock_quantity, "الكمية")
+    if error:
+        return None, error
+    reorder, error = _parse_count_field(reorder_level, "حد التنبيه")
+    if error:
+        return None, error
+    return {
+        "sku": clean_sku,
+        "name": clean_name,
+        "cost_price": cost,
+        "selling_price": selling,
+        "stock_quantity": stock,
+        "reorder_level": reorder,
+    }, None
+
+
+def _normalize_unit_rows(units):
+    """Validate the unit rows sent with a product. Blank prices are left for the caller."""
+    if units is None:
+        return None, None
+    rows = []
+    seen = set()
+    for unit in units:
+        unit_name = str(unit.get("unit_name") or "").strip()
+        if not unit_name:
+            return None, "اختر اسم الوحدة."
+        if unit_name in seen:
+            return None, "لا يمكن تكرار نفس الوحدة في المنتج."
+        seen.add(unit_name)
+        try:
+            pieces = float(unit.get("pieces_per_unit"))
+        except (TypeError, ValueError):
+            return None, "عدد القطع داخل الوحدة غير صحيح."
+        if not pieces > 0:
+            return None, "عدد القطع داخل الوحدة يجب أن يكون أكبر من صفر."
+        prices = {}
+        for key, label in (("cost_price", "تكلفة الوحدة"), ("selling_price", "سعر بيع الوحدة")):
+            value = unit.get(key)
+            if value in (None, ""):
+                prices[key] = None
+                continue
+            prices[key], error = _parse_money_field(value, label)
+            if error:
+                return None, error
+        rows.append({"unit_name": unit_name, "pieces_per_unit": pieces, "is_default": bool(unit.get("is_default")), **prices})
+    if rows and sum(1 for row in rows if row["is_default"]) != 1:
+        return None, "اختر وحدة افتراضية واحدة."
+    return rows, None
+
+
+def _save_unit_rows(cursor, conn, product_id, rows, base_cost, base_selling, db_path):
+    """Save unit rows inside the caller's transaction. A blank unit price is the base price times the unit size."""
+    for row in rows or []:
+        pieces = Decimal(str(row["pieces_per_unit"]))
+        cost = row["cost_price"] if row["cost_price"] is not None else round_amount(Decimal(str(base_cost)) * pieces)
+        selling = row["selling_price"] if row["selling_price"] is not None else round_amount(Decimal(str(base_selling)) * pieces)
+        saved, message = ensure_product_unit(
+            product_id,
+            row["unit_name"],
+            row["pieces_per_unit"],
+            cost_price=cost,
+            selling_price=selling,
+            is_default=row["is_default"],
+            db_path=db_path,
+            existing_connection=conn,
+        )
+        if not saved:
+            return message
+    return None
+
+
+def _integrity_message(error):
+    text = str(error).lower()
+    if "unique" in text and "sku" in text:
+        return "SKU مستخدم لمنتج آخر."
+    if "foreign key" in text:
+        return "التصنيف أو المورّد المختار غير موجود."
+    return "تعذر حفظ المنتج بسبب تعارض في البيانات."
+
+
+def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
         blocked = _begin_legacy_stock_write(cursor, db_path)
-        try:
-            requested_stock = int(stock_quantity or 0)
-        except (TypeError, ValueError):
+        fields, error = _validate_product_input(
+            cursor, None, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required=False
+        )
+        if error:
             conn.rollback()
-            return False, "كمية المخزون غير صحيحة"
+            return False, error
+        unit_rows, error = _normalize_unit_rows(units)
+        if error:
+            conn.rollback()
+            return False, error
+        requested_stock = fields["stock_quantity"]
         if blocked is not None and requested_stock != 0:
             conn.rollback()
             return blocked
-        if blocked is not None:
-            requested_stock = 0
         base_name = str(base_unit_name or "").strip()
         if blocked is not None and not base_name:
             conn.rollback()
             return False, "الوحدة الأساسية مطلوبة عند إنشاء منتج بعد بدء التحويل."
-        sku_text = str(sku or "").strip()
+        sku_text = fields["sku"]
         if not sku_text:
             from core.phase6_catalog import allocate_category_sku
 
@@ -1307,12 +1461,12 @@ def add_product(sku, name, category_id, cost_price, selling_price, stock_quantit
             if sku_error is not None:
                 conn.rollback()
                 return False, sku_error
+        cost, selling = fields["cost_price"], fields["selling_price"]
         columns = "sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id"
-        values = [sku_text, name, category_id, round_amount(cost_price), round_amount(selling_price), requested_stock, reorder_level, supplier_id]
+        values = [sku_text, fields["name"], category_id, cost, selling, requested_stock, fields["reorder_level"], supplier_id]
         if _column_exists(cursor, "products", "inventory_origin"):
             from core.decimals import quantity_to_storage
             from core.phase5_operations import ORIGIN_LEGACY, ORIGIN_POST_CUTOVER
-            from decimal import Decimal
 
             columns += ", inventory_origin"
             if blocked is None:
@@ -1330,21 +1484,28 @@ def add_product(sku, name, category_id, cost_price, selling_price, stock_quantit
         if blocked is not None:
             unit_id = _get_or_create_unit(cursor, base_name)
             cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS NULL", (unit_id, product_id))
-        saved, unit_message = ensure_product_unit(product_id, base_name or "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path, existing_connection=conn)
+        base_is_default = not unit_rows or not any(row["is_default"] for row in unit_rows if row["unit_name"] != (base_name or "Piece"))
+        saved, unit_message = ensure_product_unit(product_id, base_name or "Piece", 1, cost_price=cost, selling_price=selling, is_default=base_is_default, db_path=db_path, existing_connection=conn)
         if not saved:
             conn.rollback()
             return False, unit_message
+        unit_error = _save_unit_rows(cursor, conn, product_id, unit_rows, cost, selling, db_path)
+        if unit_error:
+            conn.rollback()
+            return False, unit_error
         conn.commit()
-        return True, {"message": "تمت إضافة المنتج بنجاح!", "sku": sku_text, "id": product_id}
-    except sqlite3.IntegrityError:
-        return False, "خطأ: كود المنتج (SKU) مسجل مسبقاً."
+        return True, {"message": "تمت إضافة المنتج.", "sku": sku_text, "id": product_id}
+    except sqlite3.IntegrityError as error:
+        conn.rollback()
+        return False, _integrity_message(error)
     except Exception:
+        conn.rollback()
         return False, "حدث خطأ، لم يتم حفظ أي تغييرات"
     finally:
         conn.close()
 
 
-def update_product(product_id, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH):
+def update_product(product_id, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, units=None):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -1354,41 +1515,68 @@ def update_product(product_id, sku, name, category_id, cost_price, selling_price
         if current is None:
             conn.rollback()
             return False, "المنتج غير موجود"
-        try:
-            requested_stock = int(stock_quantity)
-        except (TypeError, ValueError):
+        current_stock = int(current["stock_quantity"] or 0)
+        if blocked is not None:
+            cost_price = current["cost_price"]
+            if stock_quantity in (None, ""):
+                stock_quantity = current_stock
+        fields, error = _validate_product_input(
+            cursor, product_id, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required=True
+        )
+        if error:
             conn.rollback()
-            return False, "كمية المخزون غير صحيحة"
-        if blocked is not None and requested_stock != int(current["stock_quantity"] or 0):
+            return False, error
+        unit_rows, error = _normalize_unit_rows(units)
+        if error:
+            conn.rollback()
+            return False, error
+        if blocked is not None and fields["stock_quantity"] != current_stock:
             conn.rollback()
             return blocked
-        stored_stock = int(current["stock_quantity"] or 0) if blocked is not None else requested_stock
-        stored_cost = current["cost_price"] if blocked is not None else round_amount(cost_price)
+        stored_cost = fields["cost_price"]
+        stored_selling = fields["selling_price"]
         cursor.execute(
             """
             UPDATE products
             SET sku=?, name=?, category_id=?, cost_price=?, selling_price=?, stock_quantity=?, reorder_level=?, supplier_id=?
             WHERE id=?
             """,
-            (sku, name, category_id, stored_cost, round_amount(selling_price), stored_stock, reorder_level, supplier_id, product_id),
+            (fields["sku"], fields["name"], category_id, stored_cost, stored_selling, fields["stock_quantity"], fields["reorder_level"], supplier_id, product_id),
         )
-        cursor.execute("SELECT id FROM product_units WHERE product_id=? AND is_active=1 ORDER BY is_default DESC, id ASC LIMIT 1", (product_id,))
-        product_unit = cursor.fetchone()
-        if product_unit is None:
-            saved, unit_message = ensure_product_unit(product_id, "Piece", 1, cost_price=cost_price, selling_price=selling_price, is_default=True, db_path=db_path, existing_connection=conn)
+        cursor.execute("SELECT id FROM product_units WHERE product_id=? AND is_active=1 LIMIT 1", (product_id,))
+        if cursor.fetchone() is None:
+            saved, unit_message = ensure_product_unit(product_id, "Piece", 1, cost_price=stored_cost, selling_price=stored_selling, is_default=True, db_path=db_path, existing_connection=conn)
             if not saved:
                 conn.rollback()
                 return False, unit_message
         else:
-            cursor.execute(
-                "UPDATE product_units SET cost_price=?, selling_price=?, updated_at=? WHERE product_id=? AND is_default=1",
-                (stored_cost, round_amount(selling_price), _now_str(), product_id),
-            )
+            # Product prices are per base unit, so only the base unit row follows them.
+            # A carton keeps its own price instead of taking the piece price.
+            base_unit_id = None
+            if _column_exists(cursor, "products", "base_unit_id"):
+                cursor.execute("SELECT base_unit_id FROM products WHERE id=?", (product_id,))
+                base_unit_id = cursor.fetchone()["base_unit_id"]
+            if base_unit_id is not None:
+                cursor.execute(
+                    "UPDATE product_units SET cost_price=?, selling_price=?, updated_at=? WHERE product_id=? AND unit_id=?",
+                    (stored_cost, stored_selling, _now_str(), product_id, base_unit_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE product_units SET cost_price=?, selling_price=?, updated_at=? WHERE product_id=? AND pieces_per_unit=1",
+                    (stored_cost, stored_selling, _now_str(), product_id),
+                )
+        unit_error = _save_unit_rows(cursor, conn, product_id, unit_rows, stored_cost, stored_selling, db_path)
+        if unit_error:
+            conn.rollback()
+            return False, unit_error
         conn.commit()
-        return True, "تم تعديل بيانات المنتج بنجاح!"
-    except sqlite3.IntegrityError:
-        return False, "خطأ: كود المنتج (SKU) مسجل مسبقاً."
+        return True, "تم حفظ المنتج."
+    except sqlite3.IntegrityError as error:
+        conn.rollback()
+        return False, _integrity_message(error)
     except Exception:
+        conn.rollback()
         return False, "حدث خطأ، لم يتم حفظ أي تغييرات"
     finally:
         conn.close()

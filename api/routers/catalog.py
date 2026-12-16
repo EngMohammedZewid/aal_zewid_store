@@ -29,6 +29,12 @@ def _empty_to_none(value):
     return value if value else None
 
 
+def _unit_payload(body):
+    if body.units is None:
+        return None
+    return [unit.model_dump() for unit in body.units]
+
+
 @router.get("/products")
 def list_products(low_stock: bool = False, q: str = "", user=Depends(get_current_user)):
     db_path = get_db_path()
@@ -70,8 +76,8 @@ def save_conversion(product_id: int, product_unit_id: int, body: ConversionFacto
 def create_product(body: ProductIn, user=Depends(require_manager)):
     return unwrap(
         add_product(
-            body.sku.strip(),
-            body.name.strip(),
+            body.sku,
+            body.name,
             _empty_to_none(body.category_id),
             body.cost_price,
             body.selling_price,
@@ -80,6 +86,7 @@ def create_product(body: ProductIn, user=Depends(require_manager)):
             _empty_to_none(body.supplier_id),
             db_path=get_db_path(),
             base_unit_name=body.base_unit_name,
+            units=_unit_payload(body),
         )
     )
 
@@ -89,8 +96,8 @@ def edit_product(product_id: int, body: ProductIn, user=Depends(require_manager)
     return unwrap(
         update_product(
             product_id,
-            body.sku.strip(),
-            body.name.strip(),
+            body.sku,
+            body.name,
             _empty_to_none(body.category_id),
             body.cost_price,
             body.selling_price,
@@ -98,6 +105,7 @@ def edit_product(product_id: int, body: ProductIn, user=Depends(require_manager)
             body.reorder_level,
             _empty_to_none(body.supplier_id),
             db_path=get_db_path(),
+            units=_unit_payload(body),
         )
     )
 

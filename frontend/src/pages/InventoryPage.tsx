@@ -1,53 +1,9 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
-import { money, UNIT_OPTIONS, unitLabel } from "../constants";
-import { BASE_UNIT_PRESETS, conversionFactorError } from "../decimalPolicy";
-
-type Product = {
-  id: number;
-  sku: string;
-  name: string;
-  category_id: number | null;
-  category_name: string | null;
-  supplier_id: number | null;
-  supplier_name: string | null;
-  cost_price: number;
-  selling_price: number;
-  stock_quantity: number;
-  reorder_level: number;
-  inventory_authority?: string;
-  on_hand_label?: string;
-  on_hand_cost?: string | number | null;
-  cutover_state?: string | null;
-};
-type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
-type Supplier = { id: number; name: string };
-type UnitRow = {
-  productUnitId?: number;
-  unit_name: string;
-  pieces: string;
-  cost: string;
-  selling: string;
-  is_default: boolean;
-  decimalConversion: string;
-};
-type UnitConfiguration = {
-  base_unit_name: string | null;
-  fractional_posting_enabled: boolean;
-  weighted_average_cost_enabled: boolean;
-  units: Array<{
-    id: number;
-    unit_name: string;
-    conversion_factor: string | null;
-    calculated_unit_cost: string | null;
-    costing_verified: boolean;
-    legacy_unit_cost: number;
-  }>;
-};
-
-const emptyUnit = (): UnitRow => ({ unit_name: "Piece", pieces: "1", cost: "", selling: "", is_default: true, decimalConversion: "" });
+import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
+import { money } from "../constants";
 
 export function InventoryPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -58,17 +14,11 @@ export function InventoryPage() {
   const [lowOnly, setLowOnly] = useState(false);
   const [selected, setSelected] = useState<Product | null>(null);
   const [editing, setEditing] = useState<Product | null | "new">(null);
-  const [units, setUnits] = useState<UnitRow[]>([emptyUnit()]);
   const [stockOpen, setStockOpen] = useState(false);
   const [stockQty, setStockQty] = useState("0");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
-  const [formCategoryId, setFormCategoryId] = useState("");
-  const [formSkuEmpty, setFormSkuEmpty] = useState(true);
   const [error, setError] = useState("");
-  const [savedMessage, setSavedMessage] = useState("");
-  const [productFormKey, setProductFormKey] = useState(0);
-  const [baseUnitName, setBaseUnitName] = useState("Piece");
-  const [unitConfig, setUnitConfig] = useState<UnitConfiguration | null>(null);
+  const [notice, setNotice] = useState("");
   const [mode, setMode] = useState<OperationMode | null>(null);
   const [adjustReason, setAdjustReason] = useState("");
 
@@ -93,107 +43,16 @@ export function InventoryPage() {
     return products.filter((product) => !categoryId || String(product.category_id) === categoryId);
   }, [products, categoryId]);
 
-  async function openEditor(product: Product | "new") {
+  function openEditor(product: Product | "new") {
     setError("");
-    setSavedMessage("");
-    setFormCategoryId(product === "new" ? "" : String(product.category_id ?? ""));
-    setFormSkuEmpty(product === "new");
-    if (product === "new") {
-      setEditing("new");
-      setUnits([emptyUnit()]);
-      setUnitConfig(null);
-      setBaseUnitName("Piece");
-      return;
-    }
+    setNotice("");
     setEditing(product);
-    const [existing, configuration] = await Promise.all([
-      api<Array<{ id: number; unit_name: string; pieces_per_unit: number; cost_price: number; selling_price: number; is_default: number }>>(`/api/products/${product.id}/units`),
-      api<UnitConfiguration>(`/api/products/${product.id}/unit-configuration`),
-    ]);
-    setUnitConfig(configuration);
-    setBaseUnitName(configuration.base_unit_name || "Piece");
-    const conversions = new Map(configuration.units.map((unit) => [unit.id, unit.conversion_factor || ""]));
-    setUnits(existing.length ? existing.map((unit) => ({
-      productUnitId: unit.id,
-      unit_name: unit.unit_name,
-      pieces: String(unit.pieces_per_unit),
-      cost: String(unit.cost_price),
-      selling: String(unit.selling_price),
-      is_default: Boolean(unit.is_default),
-      decimalConversion: conversions.get(unit.id) || "",
-    })) : [emptyUnit()]);
   }
 
-  async function saveProduct(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    for (const unit of units) {
-      const conversionError = conversionFactorError(unit.decimalConversion);
-      if (conversionError) {
-        setError(conversionError);
-        return;
-      }
-    }
-    const payload = {
-      sku: String(form.get("sku") || ""),
-      name: String(form.get("name") || ""),
-      category_id: form.get("category_id") ? Number(form.get("category_id")) : null,
-      supplier_id: form.get("supplier_id") ? Number(form.get("supplier_id")) : null,
-      cost_price: Number(form.get("cost_price") || 0),
-      selling_price: Number(form.get("selling_price") || 0),
-      stock_quantity: Number(form.get("stock_quantity") || 0),
-      reorder_level: Number(form.get("reorder_level") || 0),
-      base_unit_name: editing === "new" && mode && !mode.legacy_stock_writes ? baseUnitName : undefined,
-    };
-    try {
-      let savedSku = payload.sku;
-      if (editing === "new") {
-        const created = await api<{ sku?: string }>("/api/products", { method: "POST", body: JSON.stringify(payload) });
-        savedSku = created.sku || payload.sku;
-      } else if (editing) {
-        await api(`/api/products/${editing.id}`, { method: "PUT", body: JSON.stringify(payload) });
-      }
-      const refreshed = await api<Product[]>(`/api/products?q=${encodeURIComponent(savedSku)}`);
-      const saved = refreshed.find((product) => product.sku === savedSku);
-      if (saved) {
-        for (const unit of units) {
-          await api(`/api/products/${saved.id}/units`, {
-            method: "POST",
-            body: JSON.stringify({
-              unit_name: unit.unit_name,
-              pieces_per_unit: Number(unit.pieces),
-              cost_price: Number(unit.cost || payload.cost_price),
-              selling_price: Number(unit.selling || payload.selling_price),
-              is_default: unit.is_default,
-            }),
-          });
-        }
-        const configuration = await api<UnitConfiguration>(`/api/products/${saved.id}/unit-configuration`);
-        for (const unit of units) {
-          const conversion = unit.decimalConversion.trim();
-          if (!conversion) continue;
-          const match = configuration.units.find((row) => row.unit_name === unit.unit_name);
-          if (!match) continue;
-          await api(`/api/products/${saved.id}/units/${match.id}/conversion`, {
-            method: "PUT",
-            body: JSON.stringify({ conversion_factor: conversion }),
-          });
-        }
-      }
-      if (editing === "new") {
-        setUnits([emptyUnit()]);
-        setProductFormKey((key) => key + 1);
-        setFormCategoryId("");
-        setFormSkuEmpty(true);
-        setSavedMessage("تم حفظ المنتج بنجاح. يمكنك إضافة المنتج التالي.");
-        setError("");
-      } else {
-        setEditing(null);
-      }
-      await load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "تعذر حفظ المنتج");
-    }
+  async function handleSaved(message: string, keepOpen: boolean) {
+    setNotice(message);
+    if (!keepOpen) setEditing(null);
+    await load();
   }
 
   async function removeProduct() {
@@ -238,30 +97,6 @@ export function InventoryPage() {
     }
   }
 
-  async function saveBaseUnit() {
-    if (!draft) return;
-    try {
-      await api(`/api/products/${draft.id}/base-unit`, {
-        method: "PUT",
-        body: JSON.stringify({ unit_name: baseUnitName }),
-      });
-      setUnitConfig(await api<UnitConfiguration>(`/api/products/${draft.id}/unit-configuration`));
-      setError("");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "تعذر حفظ الوحدة الأساسية");
-    }
-  }
-
-  const draft = editing && editing !== "new" ? editing : null;
-  const formCategory = categories.find((category) => String(category.id) === formCategoryId) || null;
-  const skuHint = editing !== "new" || !formSkuEmpty
-    ? null
-    : !formCategory
-      ? "اختر تصنيفاً له رمز ليتولّد SKU تلقائياً، أو اكتب SKU يدوياً."
-      : formCategory.next_sku
-        ? `سيتولّد SKU تلقائياً: ${formCategory.next_sku}`
-        : `التصنيف «${formCategory.name}» ليس له رمز. اكتب SKU يدوياً أو أضف رمزاً للتصنيف من إدارة التصنيفات.`;
-
   return (
     <div>
       <div className="page-head">
@@ -273,6 +108,7 @@ export function InventoryPage() {
         </div>
       </div>
       {error && <div className="error">{error}</div>}
+      {notice && <div className="success" role="status">{notice}</div>}
       <div className="toolbar">
         <input className="grow" placeholder="بحث بالاسم أو SKU أو التصنيف" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load(); }} />
         <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
@@ -305,62 +141,17 @@ export function InventoryPage() {
       </section>
 
       {editing && (
-        <Modal title={editing === "new" ? "إضافة منتج" : "تعديل منتج"} onClose={() => setEditing(null)}>
-          {savedMessage && editing === "new" && <div className="note">{savedMessage}</div>}
-          <form key={productFormKey} className="form-grid" onSubmit={saveProduct}>
-            {error && <div className="error">{error}</div>}
-            <label>SKU<input name="sku" defaultValue={draft?.sku || ""} placeholder="يُولَّد من رمز التصنيف إذا تُرك فارغاً" required={editing !== "new"} onChange={(event) => setFormSkuEmpty(!event.target.value.trim())} />
-              {skuHint && <span className="hint" style={{ fontWeight: 400 }}>{skuHint}</span>}
-            </label>
-            <label>اسم المنتج<input name="name" defaultValue={draft?.name || ""} required /></label>
-            <label>التصنيف
-              <select name="category_id" defaultValue={draft?.category_id || ""} onChange={(event) => setFormCategoryId(event.target.value)}>
-                <option value="">بدون</option>
-                {categories.map((category) => <option key={category.id} value={category.id}>{category.name || "(بدون اسم)"}{category.code ? ` — ${category.code}` : ""}</option>)}
-              </select>
-            </label>
-            <label>المورّد
-              <select name="supplier_id" defaultValue={draft?.supplier_id || ""}>
-                <option value="">بدون</option>
-                {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
-              </select>
-            </label>
-            <label>سعر التكلفة<input name="cost_price" type="number" step="0.01" defaultValue={draft ? draft.cost_price : ""} required readOnly={Boolean(mode && !mode.legacy_stock_writes && draft)} /></label>
-            <label>سعر البيع<input name="selling_price" type="number" step="0.01" defaultValue={draft ? draft.selling_price : ""} required /></label>
-            <label>الكمية<input name="stock_quantity" type="number" defaultValue={draft ? draft.stock_quantity : 0} required readOnly={Boolean(mode && !mode.legacy_stock_writes)} /></label>
-            <label>حد التنبيه<input name="reorder_level" type="number" defaultValue={draft ? draft.reorder_level : ""} required /></label>
-            <h3>وحدات البيع</h3>
-            <p className="note">{mode?.inventory_authority === "decimal"
-              ? "الرصيد الظاهر هو الكمية العشرية ومتوسط التكلفة. تعديل الكمية يتم من تسوية المخزون، لا من حقل الكمية في بطاقة المنتج."
-              : "المخزون الحالي كمية صحيحة. الرصيد العشري لا يُعتمد إلا بعد التحويل."}</p>
-            {(draft || (mode && !mode.legacy_stock_writes)) && (
-              <div className="toolbar">
-                <label>الوحدة الأساسية
-                  <select value={baseUnitName} onChange={(event) => setBaseUnitName(event.target.value)}>
-                    {BASE_UNIT_PRESETS.map((name) => <option key={name} value={name}>{unitLabel(name)}</option>)}
-                  </select>
-                </label>
-                {draft && <button type="button" className="btn btn-muted" onClick={saveBaseUnit}>حفظ الوحدة الأساسية</button>}
-                <span>{unitConfig?.base_unit_name ? `الحالية: ${unitLabel(unitConfig.base_unit_name)}` : "تُحفظ مع المنتج الجديد"}</span>
-              </div>
-            )}
-            {units.map((unit, index) => (
-              <div className="toolbar" key={index}>
-                <select value={unit.unit_name} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, unit_name: event.target.value } : row))}>
-                  {UNIT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-                <input placeholder="التحويل الحالي" value={unit.pieces} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, pieces: event.target.value } : row))} />
-                <input placeholder="تكلفة الوحدة المحفوظة" value={unit.cost} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, cost: event.target.value } : row))} />
-                <input placeholder="سعر الوحدة" value={unit.selling} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, selling: event.target.value } : row))} />
-                <input placeholder="معامل التحويل العشري" value={unit.decimalConversion} onChange={(event) => setUnits(units.map((row, rowIndex) => rowIndex === index ? { ...row, decimalConversion: event.target.value } : row))} />
-                <span>التكلفة المحسوبة: {unitConfig?.units.find((row) => row.id === unit.productUnitId)?.costing_verified ? unitConfig?.units.find((row) => row.id === unit.productUnitId)?.calculated_unit_cost : "غير متاحة"}</span>
-                <label><input type="radio" checked={unit.is_default} onChange={() => setUnits(units.map((row, rowIndex) => ({ ...row, is_default: rowIndex === index })))} /> افتراضية</label>
-              </div>
-            ))}
-            <button type="button" className="btn btn-muted" onClick={() => setUnits([...units, { ...emptyUnit(), is_default: false }])}>إضافة وحدة ({unitLabel("Piece")} / باكو / كرتونة)</button>
-            <button className="btn btn-primary" type="submit">حفظ</button>
-          </form>
-        </Modal>
+        <ProductEditor
+          key={editing === "new" ? "new" : editing.id}
+          product={editing === "new" ? null : editing}
+          categories={categories}
+          suppliers={suppliers}
+          products={products}
+          mode={mode}
+          onSaved={handleSaved}
+          onClose={() => setEditing(null)}
+          onManageCategories={() => setCategoriesOpen(true)}
+        />
       )}
 
       {stockOpen && selected && (
