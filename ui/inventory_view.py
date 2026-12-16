@@ -509,7 +509,7 @@ class InventoryView(tk.Frame):
     def _show_manage_categories_modal(self):
         modal = tk.Toplevel(self)
         modal.title("إدارة تصنيفات المنتجات")
-        modal.geometry("500x480")
+        modal.geometry("560x540")
         modal.config(bg="white", padx=20, pady=20)
         modal.grab_set()
 
@@ -518,19 +518,26 @@ class InventoryView(tk.Frame):
         f_list = tk.Frame(modal, bg="white")
         f_list.pack(fill="both", expand=True, pady=(0, 15))
 
-        cols = ("desc", "name", "id")
+        cols = ("count", "desc", "name", "code")
         tree = ttk.Treeview(f_list, columns=cols, show="headings", height=8)
-        tree.heading("id", text="الرقم")
+        tree.heading("code", text="الرمز")
         tree.heading("name", text="اسم التصنيف")
         tree.heading("desc", text="الوصف")
+        tree.heading("count", text="المنتجات")
 
-        tree.column("id", width=50, anchor="center")
-        tree.column("name", width=160, anchor="e")
-        tree.column("desc", width=220, anchor="e")
+        tree.column("code", width=70, anchor="center")
+        tree.column("name", width=150, anchor="e")
+        tree.column("desc", width=200, anchor="e")
+        tree.column("count", width=70, anchor="center")
         tree.pack(fill="both", expand=True)
 
-        for c in self.categories_list:
-            tree.insert("", "end", values=(c['description'], c['name'], c['id']))
+        def fill_tree():
+            for item in tree.get_children():
+                tree.delete(item)
+            for c in self.categories_list:
+                tree.insert("", "end", values=(c.get('product_count', 0), c['description'] or "", c['name'], c.get('code') or "—"))
+
+        fill_tree()
 
         tk.Label(modal, text="إضافة تصنيف جديد", font=("Helvetica", 13, "bold"), bg="white", fg="#0f172a").pack(anchor="e", pady=(5, 5))
 
@@ -546,6 +553,12 @@ class InventoryView(tk.Frame):
         ent_desc = tk.Entry(f_form, font=("Helvetica", 11), width=38, justify="right")
         ent_desc.grid(row=1, column=0, pady=5, padx=5)
 
+        tk.Label(f_form, text="الرمز (اختياري):", font=("Helvetica", 11, "bold"), bg="white").grid(row=2, column=1, sticky="e", pady=5, padx=5)
+        ent_code = tk.Entry(f_form, font=("Helvetica", 11), width=12, justify="left")
+        ent_code.grid(row=2, column=0, sticky="e", pady=5, padx=5)
+        tk.Label(f_form, text="حروف إنجليزية من 1 إلى 10. يُستخدم لتوليد SKU مثل BEV0001.", font=("Helvetica", 9),
+                 bg="white", fg="#64748b").grid(row=3, column=0, columnspan=2, sticky="e", padx=5)
+
         def save_cat():
             name = ent_name.get().strip()
             desc = ent_desc.get().strip()
@@ -553,16 +566,14 @@ class InventoryView(tk.Frame):
                 messagebox.showwarning("اسم مفقود", "يرجى إدخال اسم التصنيف.")
                 return
 
-            s, m = add_category(name, desc)
+            s, m = add_category(name, desc, code=ent_code.get().strip() or None)
             if s:
                 messagebox.showinfo("نجاح", "تمت إضافة التصنيف بنجاح!")
                 self.refresh_data()
-                for item in tree.get_children():
-                    tree.delete(item)
-                for c in self.categories_list:
-                    tree.insert("", "end", values=(c['description'], c['name'], c['id']))
+                fill_tree()
                 ent_name.delete(0, "end")
                 ent_desc.delete(0, "end")
+                ent_code.delete(0, "end")
             else:
                 messagebox.showerror("خطأ", m)
 

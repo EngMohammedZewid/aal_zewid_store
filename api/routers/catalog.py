@@ -6,6 +6,7 @@ from core.db import (
     add_category,
     add_product,
     adjust_stock,
+    delete_category,
     delete_product,
     ensure_product_unit,
     get_all_categories,
@@ -17,6 +18,7 @@ from core.db import (
     search_products,
     set_product_base_unit,
     set_unit_conversion_factor,
+    update_category,
     update_product,
 )
 
@@ -148,9 +150,26 @@ def list_categories(user=Depends(get_current_user)):
     return get_all_categories(db_path=get_db_path())
 
 
+def _unwrap_category(result):
+    success, payload = result
+    if not success and isinstance(payload, dict) and payload.get("status_code") == 404:
+        raise HTTPException(status_code=404, detail=payload.get("detail") or "التصنيف غير موجود.")
+    return unwrap(result)
+
+
 @router.post("/categories")
 def create_category(body: CategoryIn, user=Depends(require_manager)):
-    return unwrap(add_category(body.name.strip(), body.description.strip(), db_path=get_db_path(), code=body.code))
+    return unwrap(add_category(body.name, body.description, db_path=get_db_path(), code=body.code))
+
+
+@router.put("/categories/{category_id}")
+def edit_category(category_id: int, body: CategoryIn, user=Depends(require_manager)):
+    return _unwrap_category(update_category(category_id, body.name, body.description, code=body.code, db_path=get_db_path()))
+
+
+@router.delete("/categories/{category_id}")
+def remove_category(category_id: int, user=Depends(require_manager)):
+    return _unwrap_category(delete_category(category_id, db_path=get_db_path()))
 
 
 @router.get("/categories/{category_id}/next-sku")

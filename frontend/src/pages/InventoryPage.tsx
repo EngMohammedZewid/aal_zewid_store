@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
+import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
 import { money, UNIT_OPTIONS, unitLabel } from "../constants";
 import { BASE_UNIT_PRESETS, conversionFactorError } from "../decimalPolicy";
@@ -22,7 +23,6 @@ type Product = {
   cutover_state?: string | null;
 };
 type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
-type Category = { id: number; name: string; description: string | null; code?: string | null };
 type Supplier = { id: number; name: string };
 type UnitRow = {
   productUnitId?: number;
@@ -62,9 +62,8 @@ export function InventoryPage() {
   const [stockOpen, setStockOpen] = useState(false);
   const [stockQty, setStockQty] = useState("0");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
-  const [catName, setCatName] = useState("");
-  const [catCode, setCatCode] = useState("");
-  const [catDesc, setCatDesc] = useState("");
+  const [formCategoryId, setFormCategoryId] = useState("");
+  const [formSkuEmpty, setFormSkuEmpty] = useState(true);
   const [error, setError] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
   const [productFormKey, setProductFormKey] = useState(0);
@@ -97,6 +96,8 @@ export function InventoryPage() {
   async function openEditor(product: Product | "new") {
     setError("");
     setSavedMessage("");
+    setFormCategoryId(product === "new" ? "" : String(product.category_id ?? ""));
+    setFormSkuEmpty(product === "new");
     if (product === "new") {
       setEditing("new");
       setUnits([emptyUnit()]);
@@ -182,6 +183,8 @@ export function InventoryPage() {
       if (editing === "new") {
         setUnits([emptyUnit()]);
         setProductFormKey((key) => key + 1);
+        setFormCategoryId("");
+        setFormSkuEmpty(true);
         setSavedMessage("تم حفظ المنتج بنجاح. يمكنك إضافة المنتج التالي.");
         setError("");
       } else {
@@ -235,18 +238,6 @@ export function InventoryPage() {
     }
   }
 
-  async function addCategory() {
-    try {
-      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: catName, description: catDesc, code: catCode.trim().toUpperCase() || null }) });
-      setCatName("");
-      setCatCode("");
-      setCatDesc("");
-      await load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "تعذر إضافة التصنيف");
-    }
-  }
-
   async function saveBaseUnit() {
     if (!draft) return;
     try {
@@ -262,6 +253,14 @@ export function InventoryPage() {
   }
 
   const draft = editing && editing !== "new" ? editing : null;
+  const formCategory = categories.find((category) => String(category.id) === formCategoryId) || null;
+  const skuHint = editing !== "new" || !formSkuEmpty
+    ? null
+    : !formCategory
+      ? "اختر تصنيفاً له رمز ليتولّد SKU تلقائياً، أو اكتب SKU يدوياً."
+      : formCategory.next_sku
+        ? `سيتولّد SKU تلقائياً: ${formCategory.next_sku}`
+        : `التصنيف «${formCategory.name}» ليس له رمز. اكتب SKU يدوياً أو أضف رمزاً للتصنيف من إدارة التصنيفات.`;
 
   return (
     <div>
@@ -310,12 +309,14 @@ export function InventoryPage() {
           {savedMessage && editing === "new" && <div className="note">{savedMessage}</div>}
           <form key={productFormKey} className="form-grid" onSubmit={saveProduct}>
             {error && <div className="error">{error}</div>}
-            <label>SKU<input name="sku" defaultValue={draft?.sku || ""} placeholder="يُولَّد من رمز التصنيف إذا تُرك فارغاً" required={editing !== "new"} /></label>
+            <label>SKU<input name="sku" defaultValue={draft?.sku || ""} placeholder="يُولَّد من رمز التصنيف إذا تُرك فارغاً" required={editing !== "new"} onChange={(event) => setFormSkuEmpty(!event.target.value.trim())} />
+              {skuHint && <span className="hint" style={{ fontWeight: 400 }}>{skuHint}</span>}
+            </label>
             <label>اسم المنتج<input name="name" defaultValue={draft?.name || ""} required /></label>
             <label>التصنيف
-              <select name="category_id" defaultValue={draft?.category_id || ""}>
+              <select name="category_id" defaultValue={draft?.category_id || ""} onChange={(event) => setFormCategoryId(event.target.value)}>
                 <option value="">بدون</option>
-                {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                {categories.map((category) => <option key={category.id} value={category.id}>{category.name || "(بدون اسم)"}{category.code ? ` — ${category.code}` : ""}</option>)}
               </select>
             </label>
             <label>المورّد
@@ -372,15 +373,7 @@ export function InventoryPage() {
       )}
 
       {categoriesOpen && (
-        <Modal title="تصنيفات المنتجات" onClose={() => setCategoriesOpen(false)}>
-          <table><thead><tr><th>الرمز</th><th>الاسم</th><th>الوصف</th></tr></thead><tbody>{categories.map((category) => <tr key={category.id}><td>{category.code || "—"}</td><td>{category.name}</td><td>{category.description || "—"}</td></tr>)}</tbody></table>
-          <div className="form-grid" style={{ marginTop: 12 }}>
-            <input placeholder="رمز التصنيف" value={catCode} onChange={(event) => setCatCode(event.target.value.toUpperCase())} />
-            <input placeholder="اسم التصنيف" value={catName} onChange={(event) => setCatName(event.target.value)} />
-            <input placeholder="الوصف" value={catDesc} onChange={(event) => setCatDesc(event.target.value)} />
-            <button className="btn btn-primary" onClick={addCategory}>إضافة التصنيف</button>
-          </div>
-        </Modal>
+        <CategoriesManager categories={categories} onChanged={load} onClose={() => setCategoriesOpen(false)} />
       )}
     </div>
   );

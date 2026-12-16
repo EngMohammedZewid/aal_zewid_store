@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timedelta
@@ -1486,34 +1487,184 @@ def adjust_stock(product_id, new_quantity, db_path=DEFAULT_DB_PATH):
         conn.close()
 
 
+CATEGORY_NAME_MAX_LENGTH = 80
+CATEGORY_DESCRIPTION_MAX_LENGTH = 200
+_ARABIC_DIACRITICS = re.compile(r"[ً-ْٰـ]")
+_ARABIC_LETTER_VARIANTS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه"})
+
+
+def _clean_category_text(value):
+    return " ".join(str(value or "").split())
+
+
+def category_name_key(name):
+    """Comparison key so spelling variants such as أدوات / ادوات count as one name."""
+    text = _ARABIC_DIACRITICS.sub("", _clean_category_text(name))
+    return text.translate(_ARABIC_LETTER_VARIANTS).casefold()
+
+
+def _validate_category_fields(name, description, code):
+    from core.phase6_catalog import normalize_category_code
+
+    clean_name = _clean_category_text(name)
+    clean_description = _clean_category_text(description)
+    if not clean_name:
+        return None, "اسم التصنيف مطلوب."
+    if len(clean_name) > CATEGORY_NAME_MAX_LENGTH:
+        return None, f"اسم التصنيف أطول من {CATEGORY_NAME_MAX_LENGTH} حرفاً."
+    if len(clean_description) > CATEGORY_DESCRIPTION_MAX_LENGTH:
+        return None, f"الوصف أطول من {CATEGORY_DESCRIPTION_MAX_LENGTH} حرفاً."
+    stored_code = None
+    if str(code or "").strip():
+        stored_code = normalize_category_code(code)
+        if stored_code is None:
+            return None, "رمز التصنيف يجب أن يكون حروفاً إنجليزية من 1 إلى 10."
+    return (clean_name, clean_description, stored_code), None
+
+
+def _category_conflict(cursor, name, code, exclude_id=None):
+    key = category_name_key(name)
+    has_code = _column_exists(cursor, "categories", "code")
+    columns = "id, name, code" if has_code else "id, name, NULL AS code"
+    cursor.execute(f"SELECT {columns} FROM categories")
+    for row in cursor.fetchall():
+        if exclude_id is not None and row["id"] == exclude_id:
+            continue
+        if category_name_key(row["name"]) == key:
+            return f"يوجد تصنيف بنفس الاسم: «{row['name']}»."
+        if code and row["code"] == code:
+            return f"الرمز «{code}» مستخدم في تصنيف «{row['name']}»."
+    return None
+
+
 def get_all_categories(db_path=DEFAULT_DB_PATH):
+    """Categories with their product count and, for coded ones, the next SKU."""
+    from core.phase6_catalog import highest_category_sequences, next_sku_for_code
+
     conn = get_connection(db_path)
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM categories ORDER BY name")
-    rows = cursor.fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT c.*, COUNT(p.id) AS product_count
+            FROM categories c
+            LEFT JOIN products p ON p.category_id = c.id
+            GROUP BY c.id
+            ORDER BY c.name
+            """
+        )
+        rows = [dict(row) for row in cursor.fetchall()]
+        codes = [row.get("code") for row in rows if row.get("code")]
+        highest = highest_category_sequences(cursor, codes)
+    finally:
+        conn.close()
+    for row in rows:
+        code = row.get("code") or None
+        row["code"] = code
+        row["next_sku"] = next_sku_for_code(code, highest[code]) if code else None
+        row["code_locked"] = bool(code and highest[code] > 0)
+    return rows
 
 
 def add_category(name, description, db_path=DEFAULT_DB_PATH, code=None):
-    from core.phase6_catalog import normalize_category_code
-
-    stored_code = None
-    if code not in (None, ""):
-        stored_code = normalize_category_code(code)
-        if stored_code is None:
-            return False, "رمز التصنيف يجب أن يكون حروفاً إنجليزية من 1 إلى 10."
+    fields, error = _validate_category_fields(name, description, code)
+    if error:
+        return False, error
+    clean_name, clean_description, stored_code = fields
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
-        if stored_code is not None and _column_exists(cursor, "categories", "code"):
-            cursor.execute("INSERT INTO categories (code, name, description) VALUES (?, ?, ?)", (stored_code, name, description))
+        cursor.execute("BEGIN IMMEDIATE")
+        has_code = _column_exists(cursor, "categories", "code")
+        if stored_code is not None and not has_code:
+            conn.rollback()
+            return False, "رمز التصنيف غير متاح في قاعدة البيانات هذه."
+        conflict = _category_conflict(cursor, clean_name, stored_code)
+        if conflict:
+            conn.rollback()
+            return False, conflict
+        if has_code:
+            cursor.execute(
+                "INSERT INTO categories (code, name, description) VALUES (?, ?, ?)",
+                (stored_code, clean_name, clean_description),
+            )
         else:
-            cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (name, description))
+            cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (clean_name, clean_description))
+        category_id = cursor.lastrowid
         conn.commit()
-        return True, {"message": "تمت إضافة التصنيف بنجاح.", "code": stored_code}
+        return True, {"message": "تمت إضافة التصنيف.", "id": category_id, "code": stored_code}
     except sqlite3.IntegrityError:
+        conn.rollback()
         return False, "هذا التصنيف أو رمزه موجود مسبقاً."
+    finally:
+        conn.close()
+
+
+def update_category(category_id, name, description, code=None, db_path=DEFAULT_DB_PATH):
+    """Rename a category or set its code. A code already used for SKUs cannot change."""
+    from core.phase6_catalog import highest_category_sequences
+
+    fields, error = _validate_category_fields(name, description, code)
+    if error:
+        return False, error
+    clean_name, clean_description, stored_code = fields
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        has_code = _column_exists(cursor, "categories", "code")
+        columns = "id, code" if has_code else "id, NULL AS code"
+        cursor.execute(f"SELECT {columns} FROM categories WHERE id=?", (category_id,))
+        current = cursor.fetchone()
+        if current is None:
+            conn.rollback()
+            return False, {"status_code": 404, "detail": "التصنيف غير موجود."}
+        if stored_code is not None and not has_code:
+            conn.rollback()
+            return False, "رمز التصنيف غير متاح في قاعدة البيانات هذه."
+        old_code = current["code"] or None
+        if old_code and old_code != stored_code and highest_category_sequences(cursor, [old_code])[old_code] > 0:
+            conn.rollback()
+            return False, f"لا يمكن تغيير الرمز «{old_code}» لأن منتجات لها SKU مولّد منه."
+        conflict = _category_conflict(cursor, clean_name, stored_code, exclude_id=category_id)
+        if conflict:
+            conn.rollback()
+            return False, conflict
+        if has_code:
+            cursor.execute(
+                "UPDATE categories SET name=?, description=?, code=? WHERE id=?",
+                (clean_name, clean_description, stored_code, category_id),
+            )
+        else:
+            cursor.execute("UPDATE categories SET name=?, description=? WHERE id=?", (clean_name, clean_description, category_id))
+        conn.commit()
+        return True, {"message": "تم حفظ التصنيف.", "id": category_id, "code": stored_code}
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False, "هذا التصنيف أو رمزه موجود مسبقاً."
+    finally:
+        conn.close()
+
+
+def delete_category(category_id, db_path=DEFAULT_DB_PATH):
+    """Delete an empty category. A category that still has products is refused."""
+    conn = get_connection(db_path)
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("SELECT name FROM categories WHERE id=?", (category_id,))
+        row = cursor.fetchone()
+        if row is None:
+            conn.rollback()
+            return False, {"status_code": 404, "detail": "التصنيف غير موجود."}
+        cursor.execute("SELECT COUNT(*) FROM products WHERE category_id=?", (category_id,))
+        count = cursor.fetchone()[0]
+        if count:
+            conn.rollback()
+            return False, f"لا يمكن حذف «{row['name']}» لأن فيه {count} منتج. انقل المنتجات لتصنيف آخر أولاً."
+        cursor.execute("DELETE FROM categories WHERE id=?", (category_id,))
+        conn.commit()
+        return True, {"message": "تم حذف التصنيف.", "id": category_id}
     finally:
         conn.close()
 
