@@ -223,3 +223,40 @@ input[readonly] { background: #f1f5f9; color: #475569; }
   .pe-footer { flex-direction: column; align-items: stretch; }
   .pe-units { min-width: 620px; }
 }
+
+.badge-ok { background: #dcfce7; color: #166534; }
+.badge-danger { background: #fee2e2; color: #b91c1c; }
+.invoice-returned { color: #b91c1c; }
+.invoices-filters { display: grid; gap: 12px; margin-bottom: 16px; }
+.invoices-ranges { display: flex; gap: 6px; flex-wrap: wrap; }
+.invoices-fields { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(4, minmax(130px, 1fr)) auto; gap: 10px; align-items: end; }
+.invoices-fields label { display: grid; gap: 4px; font-size: 13px; font-weight: 700; color: #334155; }
+.invoices-fields input, .invoices-fields select { width: 100%; box-sizing: border-box; }
+.invoices-buttons { display: flex; gap: 6px; }
+.invoices-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.invoices-table td { vertical-align: top; }
+.invoices-phone { font-size: 12px; }
+.invoices-empty { text-align: center !important; padding: 28px !important; }
+.invoices-pager { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 12px; color: #475569; }
+.invoice-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0 0 12px; }
+.invoice-meta div { display: flex; gap: 6px; }
+.invoice-meta dt { color: #64748b; font-weight: 700; }
+.invoice-meta dt::after { content: ":"; }
+.invoice-meta dd { margin: 0; }
+.invoice-returned-badge { margin-inline-start: 6px; }
+.invoice-section-title { font-size: 15px; margin: 16px 0 8px; }
+.invoice-actions { justify-content: flex-end; margin-top: 12px; }
+@media (max-width: 1100px) {
+  .invoices-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .invoices-search { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .invoices-fields, .invoices-cards, .invoice-meta { grid-template-columns: 1fr; }
+}
+@media print {
+  body * { visibility: hidden; }
+  .invoice-print, .invoice-print * { visibility: visible; }
+  .modal-backdrop { position: static; background: none; }
+  .modal { max-height: none; overflow: visible; box-shadow: none; }
+  .invoice-print { position: absolute; inset: 0 auto auto 0; width: 100%; }
+}

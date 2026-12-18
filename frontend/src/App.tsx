@@ -7,6 +7,7 @@ import { CustomersPage } from "./pages/CustomersPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { InventoryConfigurationPage } from "./pages/InventoryConfigurationPage";
 import { InventoryPage } from "./pages/InventoryPage";
+import { InvoicesPage } from "./pages/InvoicesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PosPage } from "./pages/PosPage";
 import { SuppliersPage } from "./pages/SuppliersPage";
@@ -27,6 +28,7 @@ export function App() {
       <Route path="/login" element={loading ? <p className="content">جارٍ التحميل...</p> : user ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/" element={<Guard><DashboardPage /></Guard>} />
       <Route path="/pos" element={<Guard><PosPage /></Guard>} />
+      <Route path="/sales" element={<Guard manager><InvoicesPage /></Guard>} />
       <Route path="/inventory" element={<Guard manager><InventoryPage /></Guard>} />
       <Route path="/inventory/configuration" element={<Guard manager><InventoryConfigurationPage /></Guard>} />
       <Route path="/suppliers" element={<Guard manager><SuppliersPage /></Guard>} />

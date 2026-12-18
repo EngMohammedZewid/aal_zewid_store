@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 const LINKS = [
   { to: "/", label: "📊 لوحة التحكم", end: true, managerOnly: false },
   { to: "/pos", label: "🛒 نقطة البيع (POS)", end: false, managerOnly: false },
+  { to: "/sales", label: "🧾 فواتير المبيعات", end: false, managerOnly: true },
   { to: "/inventory", label: "📦 المخزون والمنتجات", end: true, managerOnly: true },
   { to: "/inventory/configuration", label: "🧾 تهيئة المخزون", end: false, managerOnly: true },
   { to: "/suppliers", label: "🚚 المورّدون والمشتريات", end: false, managerOnly: true },

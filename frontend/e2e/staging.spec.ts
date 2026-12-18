@@ -111,8 +111,20 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await expect(inventoryCard).not.toContainText("مجمّد");
   await expect(inventoryCard.locator("strong")).not.toHaveText("0.00");
   await page.getByRole("cell", { name: "عميل عام (نقدي)" }).click();
-  await expect(page.getByText("إيصال مبيعات")).toBeVisible();
-  await page.getByRole("button", { name: "إغلاق" }).click();
+  const receiptModal = page.locator(".modal").filter({ hasText: "فاتورة مبيعات #1" });
+  await expect(receiptModal.getByText("فواتير الاسترجاع (1)")).toBeVisible();
+  await receiptModal.getByRole("button", { name: "إغلاق" }).click();
+
+  await page.getByRole("link", { name: "عرض كل الفواتير" }).click();
+  await expect(page.getByRole("heading", { name: "فواتير المبيعات" })).toBeVisible();
+  await expect(page.locator(".card").filter({ hasText: "عدد الفواتير" })).toContainText("1");
+  await expect(page.locator(".card").filter({ hasText: "مرتجع من هذه الفواتير" }).locator("strong")).not.toHaveText("0.00");
+  await page.getByLabel("المرتجعات").selectOption("without");
+  await expect(page.getByText("لا توجد فواتير تطابق البحث.")).toBeVisible();
+  await page.getByLabel("المرتجعات").selectOption("with");
+  await page.getByRole("cell", { name: "#1" }).click();
+  await expect(page.locator(".modal").filter({ hasText: "فاتورة مبيعات #1" }).getByText("Staging Sheet Revised")).toBeVisible();
+  await page.locator(".modal").getByRole("button", { name: "إغلاق" }).click();
 
   await page.goto("/analytics");
   await expect(page.getByText("صافي المبيعات", { exact: true })).toBeVisible();
