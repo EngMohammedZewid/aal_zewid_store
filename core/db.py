@@ -2431,6 +2431,196 @@ def get_sale_for_return(sale_id, db_path=DEFAULT_DB_PATH):
     return sale
 
 
+SALES_PAGE_SIZE_MAX = 200
+_SALES_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_sales_date(value, label):
+    if value in (None, ""):
+        return True, None
+    text = str(value).strip()
+    if not _SALES_DATE_PATTERN.match(text):
+        return False, f"{label} يجب أن يكون بالشكل YYYY-MM-DD."
+    try:
+        return True, datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return False, f"{label} غير صحيح."
+
+
+def _sales_returned_sql(cursor):
+    """SQL expression for the amount returned against sale ``s`` in both storage modes."""
+    expression = "COALESCE((SELECT SUM(sr.total_amount) FROM sale_returns sr WHERE sr.original_sale_id = s.id), 0)"
+    if _table_exists(cursor, "phase4_customer_returns"):
+        expression += " + COALESCE((SELECT SUM(CAST(pr.total_amount AS REAL)) FROM phase4_customer_returns pr WHERE pr.original_sale_id = s.id), 0)"
+    return f"({expression})"
+
+
+def _sales_line_count_sql(cursor):
+    expression = "(SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id)"
+    if _table_exists(cursor, "phase4_sale_lines"):
+        expression = f"({expression} + (SELECT COUNT(*) FROM phase4_sale_lines pl WHERE pl.sale_id = s.id))"
+    return expression
+
+
+def search_sales(
+    query=None,
+    date_from=None,
+    date_to=None,
+    payment_method=None,
+    returns=None,
+    page=1,
+    page_size=50,
+    db_path=DEFAULT_DB_PATH,
+):
+    """Search sale invoices for the invoices screen.
+
+    ``query`` matches the invoice number exactly, or the customer name/phone,
+    product name or SKU. ``returns`` is ``"with"``, ``"without"`` or empty.
+    Dates are inclusive calendar days. The summary covers every matching
+    invoice, not just the current page.
+    """
+    ok, start = _parse_sales_date(date_from, "تاريخ البداية")
+    if not ok:
+        return False, start
+    ok, end = _parse_sales_date(date_to, "تاريخ النهاية")
+    if not ok:
+        return False, end
+    if start and end and start > end:
+        return False, "تاريخ البداية بعد تاريخ النهاية."
+    if returns not in (None, "", "with", "without"):
+        return False, "فلتر المرتجعات غير صحيح."
+    try:
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 50), SALES_PAGE_SIZE_MAX))
+    except (TypeError, ValueError):
+        return False, "رقم الصفحة غير صحيح."
+
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+        returned_sql = _sales_returned_sql(cursor)
+        filters = []
+        parameters = []
+        if start:
+            filters.append("s.sale_date >= ?")
+            parameters.append(start.strftime("%Y-%m-%d"))
+        if end:
+            filters.append("s.sale_date < ?")
+            parameters.append((end + timedelta(days=1)).strftime("%Y-%m-%d"))
+        method = (payment_method or "").strip()
+        if method:
+            filters.append("s.payment_method = ?")
+            parameters.append(method)
+        text = re.sub(r"\s+", " ", str(query or "")).strip().lstrip("#")
+        if text:
+            like = f"%{text.lower()}%"
+            product_match = (
+                "EXISTS (SELECT 1 FROM sale_items si JOIN products p ON p.id = si.product_id "
+                "WHERE si.sale_id = s.id AND (lower(p.name) LIKE ? OR lower(p.sku) LIKE ?))"
+            )
+            product_parameters = [like, like]
+            if _table_exists(cursor, "phase4_sale_lines"):
+                product_match = (
+                    f"({product_match} OR EXISTS (SELECT 1 FROM phase4_sale_lines pl JOIN products p ON p.id = pl.product_id "
+                    "WHERE pl.sale_id = s.id AND (lower(p.name) LIKE ? OR lower(p.sku) LIKE ?)))"
+                )
+                product_parameters += [like, like]
+            clauses = ["lower(COALESCE(c.name, '')) LIKE ?", "COALESCE(c.phone, '') LIKE ?", product_match]
+            clause_parameters = [like, f"%{text}%", *product_parameters]
+            if text.isdigit():
+                clauses.insert(0, "s.id = ?")
+                clause_parameters.insert(0, int(text))
+            filters.append(f"({' OR '.join(clauses)})")
+            parameters.extend(clause_parameters)
+        if returns == "with":
+            filters.append(f"{returned_sql} > 0")
+        elif returns == "without":
+            filters.append(f"{returned_sql} = 0")
+        where = f"WHERE {' AND '.join(filters)}" if filters else ""
+        base = f"FROM sales s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN users u ON u.id = s.user_id {where}"
+
+        cursor.execute(
+            f"SELECT COUNT(*) AS count, COALESCE(SUM(s.total_amount), 0) AS total, COALESCE(SUM({returned_sql}), 0) AS returned {base}",
+            parameters,
+        )
+        totals = cursor.fetchone()
+        cursor.execute(
+            f"""
+            SELECT s.id, s.sale_date, s.total_amount, s.discount, s.tax_amount, s.payment_method, s.session_id,
+                   c.name AS customer_name, c.phone AS customer_phone, u.username AS cashier_name,
+                   {_sales_line_count_sql(cursor)} AS line_count,
+                   {returned_sql} AS returned_amount
+            {base}
+            ORDER BY s.sale_date DESC, s.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*parameters, page_size, (page - 1) * page_size],
+        )
+        items = []
+        for row in cursor.fetchall():
+            item = dict(row)
+            total = Decimal(str(item["total_amount"] or 0))
+            returned = Decimal(str(item["returned_amount"] or 0))
+            item["total_amount"] = round_amount(total)
+            item["returned_amount"] = round_amount(returned)
+            item["net_amount"] = round_amount(max(Decimal("0"), total - returned))
+            item["return_status"] = "none" if returned <= 0 else "full" if returned >= total else "partial"
+            items.append(item)
+        cursor.execute("SELECT DISTINCT payment_method FROM sales WHERE payment_method IS NOT NULL AND payment_method <> '' ORDER BY payment_method")
+        methods = [row[0] for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    count = totals["count"]
+    total_amount = Decimal(str(totals["total"] or 0))
+    returned_amount = Decimal(str(totals["returned"] or 0))
+    return True, {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "pages": max(1, (count + page_size - 1) // page_size),
+        "payment_methods": methods,
+        "summary": {
+            "count": count,
+            "total_amount": round_amount(total_amount),
+            "returned_amount": round_amount(returned_amount),
+            "net_amount": round_amount(total_amount - returned_amount),
+        },
+    }
+
+
+def get_sale_return_history(sale_id, db_path=DEFAULT_DB_PATH):
+    """Return documents issued against one sale, from both storage modes, oldest first."""
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT sr.id, sr.return_date, sr.total_amount, sr.refund_method, sr.reason, u.username AS user_name
+            FROM sale_returns sr
+            LEFT JOIN users u ON u.id = sr.user_id
+            WHERE sr.original_sale_id = ?
+            """,
+            (sale_id,),
+        )
+        rows = [{**dict(row), "source": "legacy"} for row in cursor.fetchall()]
+        if _table_exists(cursor, "phase4_customer_returns"):
+            cursor.execute(
+                "SELECT id, return_date, total_amount, refund_method, reason FROM phase4_customer_returns WHERE original_sale_id = ?",
+                (sale_id,),
+            )
+            rows += [{**dict(row), "user_name": None, "source": "decimal"} for row in cursor.fetchall()]
+        cursor.execute("SELECT u.username FROM sales s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ?", (sale_id,))
+        found = cursor.fetchone()
+        cashier = found["username"] if found else None
+    finally:
+        conn.close()
+    for row in rows:
+        row["total_amount"] = round_amount(Decimal(str(row["total_amount"] or 0)))
+    rows.sort(key=lambda row: (row["return_date"] or "", row["id"]))
+    return {"cashier_name": cashier, "returns": rows}
+
+
 def get_previously_returned_quantity(sale_item_id, db_path=DEFAULT_DB_PATH):
     """Return how many units have already been returned for a sale line."""
     conn = get_connection(db_path)
