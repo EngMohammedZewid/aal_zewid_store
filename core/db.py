@@ -2722,6 +2722,18 @@ def _get_returned_line_amounts(cursor, sale_item_id):
     }
 
 
+def _return_base_quantity(original_item, returned_quantity):
+    """Base pieces to restock for a legacy return: returned units x the sold line's pieces per unit."""
+    sold_quantity = Decimal(str(original_item.get("quantity") or 0))
+    sold_base = Decimal(str(original_item.get("base_quantity") or 0))
+    if sold_quantity > 0 and sold_base > 0:
+        pieces_per_unit = sold_base / sold_quantity
+    else:
+        pieces_per_unit = Decimal(str(original_item.get("pieces_per_unit") or 1))
+    pieces = Decimal(returned_quantity) * pieces_per_unit
+    return int(pieces) if pieces == pieces.to_integral_value() else float(pieces)
+
+
 def _build_return_payload(cursor, original_sale_id, requested_map, refund_method):
     cursor.execute(
         """
@@ -2805,6 +2817,7 @@ def _build_return_payload(cursor, original_sale_id, requested_map, refund_method
             "sold_quantity": original_item["quantity"],
             "returned_quantity": returned_state["returned_qty"],
             "available_return_quantity": available_quantity,
+            "base_quantity": _return_base_quantity(original_item, quantity),
         }
         return_lines.append(line)
         total_return_amount = round_amount(total_return_amount + line_total)
@@ -2921,7 +2934,7 @@ def record_sale_return(original_sale_id, session_id, items, refund_method, reaso
                 """,
                 (line["return_id"] if "return_id" in line else return_id, line["original_sale_item_id"], line["product_id"], line["quantity"], line["unit_price"], line["subtotal"], line["tax_amount"], line["discount_amount"], line["line_total"]),
             )
-            cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (line["quantity"], line["product_id"]))
+            cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (line["base_quantity"], line["product_id"]))
 
         generic_customer_id = _get_generic_customer_id(cursor)
         if sale_row["customer_id"] and sale_row["customer_id"] != generic_customer_id:
@@ -3276,8 +3289,9 @@ def get_top_selling_products_data(limit=5, db_path=DEFAULT_DB_PATH):
 def _legacy_base_quantity(quantity, base_quantity, pieces_per_unit):
     from decimal import Decimal
 
-    if base_quantity not in (None, ""):
+    if base_quantity not in (None, "") and Decimal(str(base_quantity)) > 0:
         return Decimal(str(base_quantity))
+    # Older rows stored base_quantity as 0: rebuild it from the unit size.
     pieces = Decimal(str(pieces_per_unit or 1))
     return Decimal(str(quantity or 0)) * pieces
 
