@@ -1353,7 +1353,7 @@ def decimal_product_base_quantities(cursor):
     return [(name, quantity) for name, quantity in sorted(sold.items()) if quantity > 0]
 
 
-def unified_financial_overview(db_path):
+def unified_financial_overview(db_path, bounds=None):
     """Valued profit uses decimal snapshots. Legacy sales stay visible and unvalued.
 
     Production is not opened here. A database without the decimal line table
@@ -1361,16 +1361,20 @@ def unified_financial_overview(db_path):
     """
     if is_production_database(db_path):
         return None
-    from core.db import get_connection, round_amount
+    from core.db import get_connection, period_sql, round_amount
 
+    sale_where, sale_params = period_sql("sale_date", bounds)
+    return_where, return_params = period_sql("r.return_date", bounds)
+    legacy_return_where, legacy_return_params = period_sql("return_date", bounds)
+    expense_where, expense_params = period_sql("expense_date", bounds)
     connection = get_connection(db_path)
     try:
         cursor = connection.cursor()
         if not _phase4_lines_available(cursor):
             return None
-        cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses")
+        cursor.execute(f"SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE {expense_where}", expense_params)
         expenses_total = _stored_amount(cursor.fetchone()[0])
-        cursor.execute("SELECT id, posting_key, discount_decimal, tax_amount_decimal FROM sales")
+        cursor.execute(f"SELECT id, posting_key, discount_decimal, tax_amount_decimal FROM sales WHERE {sale_where}", sale_params)
         valued_subtotal = Decimal("0")
         valued_discount = Decimal("0")
         valued_tax = Decimal("0")
@@ -1407,12 +1411,20 @@ def unified_financial_overview(db_path):
         returned_cogs = Decimal("0")
         returned_tax = Decimal("0")
         if _column_exists(cursor, "phase4_customer_return_lines", "cogs_amount"):
-            cursor.execute("SELECT subtotal_decimal, discount_amount_decimal, tax_amount_decimal, cogs_amount FROM phase4_customer_return_lines")
+            cursor.execute(
+                f"""
+                SELECT rl.subtotal_decimal, rl.discount_amount_decimal, rl.tax_amount_decimal, rl.cogs_amount
+                FROM phase4_customer_return_lines rl
+                JOIN phase4_customer_returns r ON r.id = rl.return_id
+                WHERE {return_where}
+                """,
+                return_params,
+            )
             for row in cursor.fetchall():
                 returned_revenue += parse_money(row["subtotal_decimal"]) - parse_money(row["discount_amount_decimal"])
                 returned_cogs += parse_money(row["cogs_amount"])
                 returned_tax += parse_money(row["tax_amount_decimal"])
-        cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sale_returns")
+        cursor.execute(f"SELECT COALESCE(SUM(total_amount), 0) FROM sale_returns WHERE {legacy_return_where}", legacy_return_params)
         legacy_returns = _stored_amount(cursor.fetchone()[0])
         pre_tax = quantize_currency(valued_subtotal - valued_discount)
         returned_revenue = quantize_currency(returned_revenue)

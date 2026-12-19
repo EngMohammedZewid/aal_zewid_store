@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { money } from "../constants";
+import { activeRange, DateSpan, RANGE_LABELS, Range, rangeDates } from "../dateRanges";
 
 type Overview = {
   gross_sales: number;
@@ -19,6 +20,7 @@ type Overview = {
   valuation?: string;
   purchase_return_variance?: number;
   inventory_value?: number;
+  tax_collected?: number;
 };
 
 type Charts = {
@@ -29,13 +31,42 @@ type Charts = {
 export function AnalyticsPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [charts, setCharts] = useState<Charts | null>(null);
+  const [span, setSpan] = useState<DateSpan>(() => rangeDates("month"));
+  const [draft, setDraft] = useState<DateSpan>(span);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    Promise.all([api<Overview>("/api/analytics/overview"), api<Charts>("/api/analytics/charts")]).then(([nextOverview, nextCharts]) => {
-      setOverview(nextOverview);
-      setCharts(nextCharts);
-    });
+    api<Charts>("/api/analytics/charts").then(setCharts);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams();
+    if (span.dateFrom) params.set("date_from", span.dateFrom);
+    if (span.dateTo) params.set("date_to", span.dateTo);
+    setError("");
+    api<Overview>(`/api/analytics/overview?${params.toString()}`)
+      .then((next) => { if (active) setOverview(next); })
+      .catch((err) => { if (active) setError(err instanceof ApiError ? err.message : "تعذر تحميل الأرباح."); });
+    return () => { active = false; };
+  }, [span]);
+
+  function applySpan(next: DateSpan) {
+    if (next.dateFrom && next.dateTo && next.dateFrom > next.dateTo) {
+      setError("تاريخ البداية بعد تاريخ النهاية.");
+      return;
+    }
+    setDraft(next);
+    setSpan(next);
+  }
+
+  function submitSpan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    applySpan(draft);
+  }
+
+  const range = activeRange(span);
+  const periodLabel = range ? RANGE_LABELS[range] : `من ${span.dateFrom || "البداية"} إلى ${span.dateTo || "اليوم"}`;
 
   async function download() {
     const blob = await api<Blob>("/api/analytics/export.csv");
@@ -50,8 +81,8 @@ export function AnalyticsPage() {
   const daily = charts?.daily_sales.labels.map((label, index) => ({ label, value: charts.daily_sales.values[index] })) || [];
   const top = charts?.top_products.labels.map((label, index) => ({ label, value: charts.top_products.values[index] })) || [];
   const cards: Array<[string, string]> = overview ? [
-    ["إجمالي المبيعات", money(overview.gross_sales)],
-    ["إجمالي المرتجعات", money(overview.returns_total)],
+    ["إجمالي المبيعات (بدون ضريبة)", money(overview.gross_sales)],
+    ["إجمالي المرتجعات (بدون ضريبة)", money(overview.returns_total)],
     ["صافي المبيعات", money(overview.net_sales)],
     ["إجمالي تكلفة البضاعة", money(overview.gross_cogs)],
     ["تكلفة البضاعة المرتجعة", money(overview.returned_cogs)],
@@ -60,6 +91,7 @@ export function AnalyticsPage() {
     ["النتيجة التشغيلية", money(overview.operating_result)],
     ["هامش الربح", `${money(overview.profit_margin)}%`],
     ["إجمالي المصروفات", money(overview.expenses_total)],
+    ["الضريبة المحصلة (ليست ربحاً)", money(overview.tax_collected ?? 0)],
   ] : [];
   if (overview?.valuation === "snapshot") {
     cards.push(["قيمة المخزون العشري", money(overview.inventory_value || 0)]);
@@ -74,9 +106,31 @@ export function AnalyticsPage() {
       </div>
       <div className="note">
         {overview?.valuation !== "snapshot"
-          ? "التقرير الحالي يستخدم سعر التكلفة الحالي وكمية المخزون الصحيحة. تقرير التكلفة التاريخية العشرية غير مفعّل، وتكلفة البضاعة المرتجعة هنا ليست لقطة تاريخية."
+          ? "المبيعات والربح محسوبين بدون الضريبة. تكلفة البضاعة = عدد القطع المباعة (الدستة 12 قطعة مثلاً) × سعر تكلفة القطعة الحالي للمنتج، فلو غيّرت سعر التكلفة تتغير تكلفة الفترات السابقة أيضاً."
           : `المبيعات التاريخية بلا لقطة تكلفة: ${overview.unvalued_sales_count} فاتورة بإجمالي ${money(overview.unvalued_sales_subtotal ?? 0)}. الربح الظاهر يستخدم لقطة التكلفة ويستبعد الضريبة المحصلة.`}
       </div>
+      <form className="panel invoices-filters" onSubmit={submitSpan} aria-label="فترة التقرير">
+        <div className="invoices-ranges" role="group" aria-label="الفترة">
+          {(Object.keys(RANGE_LABELS) as Range[]).map((key) => (
+            <button key={key} type="button" className={`btn btn-small ${range === key ? "btn-primary" : "btn-muted"}`} onClick={() => applySpan(rangeDates(key))}>
+              {RANGE_LABELS[key]}
+            </button>
+          ))}
+        </div>
+        <div className="invoices-fields">
+          <label>من
+            <input type="date" value={draft.dateFrom} max={draft.dateTo || undefined} onChange={(event) => setDraft({ ...draft, dateFrom: event.target.value })} />
+          </label>
+          <label>إلى
+            <input type="date" value={draft.dateTo} min={draft.dateFrom || undefined} onChange={(event) => setDraft({ ...draft, dateTo: event.target.value })} />
+          </label>
+          <div className="invoices-buttons">
+            <button className="btn btn-primary" type="submit">عرض</button>
+          </div>
+        </div>
+      </form>
+      {error && <div className="error" role="alert">{error}</div>}
+      <h2 className="analytics-period">الأرباح: {periodLabel}</h2>
       <div className="cards">{cards.map(([label, value]) => <div className="card" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       <div className="charts">
         <section className="panel">
