@@ -3296,29 +3296,115 @@ def _legacy_base_quantity(quantity, base_quantity, pieces_per_unit):
     return Decimal(str(quantity or 0)) * pieces
 
 
-def get_financial_overview(db_path=DEFAULT_DB_PATH):
-    """Return analytics metrics adjusted for returns and expenses."""
+def financial_period_bounds(date_from=None, date_to=None):
+    """Validate an inclusive calendar-day range for the profit report.
+
+    Returns ``(True, (start_text, end_exclusive_text))`` where either bound may
+    be ``None``, or ``(False, message)``.
+    """
+    ok, start = _parse_sales_date(date_from, "تاريخ البداية")
+    if not ok:
+        return False, start
+    ok, end = _parse_sales_date(date_to, "تاريخ النهاية")
+    if not ok:
+        return False, end
+    if start and end and start > end:
+        return False, "تاريخ البداية بعد تاريخ النهاية."
+    start_text = f"{start.isoformat()} 00:00:00" if start else None
+    end_text = f"{(end + timedelta(days=1)).isoformat()} 00:00:00" if end else None
+    return True, (start_text, end_text)
+
+
+def period_sql(column, bounds):
+    """SQL condition and parameters limiting ``column`` to the period ``bounds``."""
+    start, end = bounds or (None, None)
+    clauses, params = [], []
+    if start:
+        clauses.append(f"{column} >= ?")
+        params.append(start)
+    if end:
+        clauses.append(f"{column} < ?")
+        params.append(end)
+    return (" AND ".join(clauses) or "1=1"), params
+
+
+# Base pieces in one sale line. Older rows may have base_quantity = 0.
+_LEGACY_LINE_BASE_SQL = (
+    "(CASE WHEN COALESCE(si.base_quantity, 0) > 0 THEN si.base_quantity "
+    "ELSE si.quantity * COALESCE(NULLIF(si.pieces_per_unit, 0), 1) END)"
+)
+
+
+def get_financial_overview(db_path=DEFAULT_DB_PATH, date_from=None, date_to=None):
+    """Return profit metrics adjusted for returns and expenses.
+
+    Revenue and profit exclude the collected tax, which is reported on its own
+    as ``tax_collected``. Cost of goods is the base pieces sold times the
+    product's current ``cost_price`` (the legacy schema keeps no cost snapshot).
+    Sales count by sale date, returns by return date and expenses by expense
+    date, all limited to the optional inclusive ``date_from``..``date_to``.
+    Raises ``ValueError`` with an Arabic message for an invalid range.
+    """
     from core.cutover import DECIMAL_ACTIVE, current_cutover_state
     from core.phase4_sales import unified_financial_overview
 
+    ok, bounds = financial_period_bounds(date_from, date_to)
+    if not ok:
+        raise ValueError(bounds)
     if current_cutover_state(db_path) == DECIMAL_ACTIVE:
-        unified = unified_financial_overview(db_path)
+        unified = unified_financial_overview(db_path, bounds=bounds)
         if unified is not None:
             return unified
     conn = get_connection(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sales")
-    gross_sales = round_amount(cursor.fetchone()[0] or 0.0)
-    cursor.execute("SELECT COALESCE(SUM(total_amount), 0) FROM sale_returns")
-    returns_total = round_amount(cursor.fetchone()[0] or 0.0)
-    cursor.execute("SELECT COALESCE(SUM(si.quantity * p.cost_price), 0) FROM sale_items si JOIN products p ON si.product_id = p.id")
+    sale_where, sale_params = period_sql("s.sale_date", bounds)
+    return_where, return_params = period_sql("sr.return_date", bounds)
+    expense_where, expense_params = period_sql("expense_date", bounds)
+
+    cursor.execute(
+        f"SELECT COALESCE(SUM(s.total_amount), 0), COALESCE(SUM(s.tax_amount), 0) FROM sales s WHERE {sale_where}",
+        sale_params,
+    )
+    sales_total, sales_tax = cursor.fetchone()
+    cursor.execute(
+        f"""
+        SELECT COALESCE(SUM(sr.total_amount), 0),
+               COALESCE(SUM((SELECT COALESCE(SUM(sri.tax_amount), 0) FROM sale_return_items sri WHERE sri.return_id = sr.id)), 0)
+        FROM sale_returns sr WHERE {return_where}
+        """,
+        return_params,
+    )
+    returns_paid, returns_tax = cursor.fetchone()
+    cursor.execute(
+        f"""
+        SELECT COALESCE(SUM({_LEGACY_LINE_BASE_SQL} * p.cost_price), 0)
+        FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
+        JOIN products p ON p.id = si.product_id
+        WHERE {sale_where}
+        """,
+        sale_params,
+    )
     gross_cogs = round_amount(cursor.fetchone()[0] or 0.0)
-    cursor.execute("SELECT COALESCE(SUM(sri.quantity * p.cost_price), 0) FROM sale_return_items sri JOIN products p ON sri.product_id = p.id")
+    cursor.execute(
+        f"""
+        SELECT COALESCE(SUM(sri.quantity * {_LEGACY_LINE_BASE_SQL} / si.quantity * p.cost_price), 0)
+        FROM sale_return_items sri
+        JOIN sale_returns sr ON sr.id = sri.return_id
+        JOIN sale_items si ON si.id = sri.original_sale_item_id
+        JOIN products p ON p.id = sri.product_id
+        WHERE si.quantity > 0 AND {return_where}
+        """,
+        return_params,
+    )
     returned_cogs = round_amount(cursor.fetchone()[0] or 0.0)
-    cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses")
+    cursor.execute(f"SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE {expense_where}", expense_params)
     expenses_total = round_amount(cursor.fetchone()[0] or 0.0)
     conn.close()
 
+    gross_sales = round_amount(_to_decimal(sales_total or 0) - _to_decimal(sales_tax or 0))
+    returns_total = round_amount(_to_decimal(returns_paid or 0) - _to_decimal(returns_tax or 0))
+    tax_collected = round_amount(_to_decimal(sales_tax or 0) - _to_decimal(returns_tax or 0))
     net_sales = round_amount(gross_sales - returns_total)
     net_cogs = round_amount(gross_cogs - returned_cogs)
     gross_profit = round_amount(net_sales - net_cogs)
@@ -3335,6 +3421,7 @@ def get_financial_overview(db_path=DEFAULT_DB_PATH):
         "expenses_total": expenses_total,
         "operating_result": operating_result,
         "profit_margin": margin,
+        "tax_collected": tax_collected,
     }
 
 

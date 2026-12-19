@@ -3,7 +3,9 @@ import io
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from api.deps import get_db_path, require_manager
@@ -13,8 +15,11 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 
 @router.get("/overview")
-def overview(user=Depends(require_manager)):
-    return get_financial_overview(db_path=get_db_path())
+def overview(date_from: Optional[str] = None, date_to: Optional[str] = None, user=Depends(require_manager)):
+    try:
+        return get_financial_overview(db_path=get_db_path(), date_from=date_from, date_to=date_to)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @router.get("/decimal-overview")

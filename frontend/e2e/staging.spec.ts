@@ -131,6 +131,11 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await expect(page.getByText("صافي تكلفة البضاعة", { exact: true })).toBeVisible();
   await expect(page.getByText("الربح بعد المرتجعات", { exact: true })).toBeVisible();
   await expect(page.getByText("يستبعد الضريبة المحصلة")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "الأرباح: هذا الشهر" })).toBeVisible();
+  await page.getByRole("group", { name: "الفترة" }).getByRole("button", { name: "اليوم" }).click();
+  await expect(page.getByRole("heading", { name: "الأرباح: اليوم" })).toBeVisible();
+  await expect(page.locator(".card").filter({ hasText: "صافي المبيعات" }).first().locator("strong")).not.toHaveText("0.00");
+  await expect(page.getByText("الضريبة المحصلة (ليست ربحاً)")).toBeVisible();
   await expect(page.getByRole("heading", { name: "أكثر 5 منتجات مبيعاً بوحدة الأساس" })).toBeVisible();
   const exportResponse = page.waitForResponse((response) => response.url().includes("/api/analytics/export.csv") && response.ok());
   await page.getByRole("button", { name: "تصدير التقرير (CSV)" }).click();

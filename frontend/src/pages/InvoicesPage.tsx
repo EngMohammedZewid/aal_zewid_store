@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { InvoiceDetails } from "../components/InvoiceDetails";
 import { money } from "../constants";
+import { activeRange, RANGE_LABELS, Range, rangeDates } from "../dateRanges";
 
 type InvoiceRow = {
   id: number;
@@ -26,36 +27,7 @@ type SalesPage = {
 };
 
 type Filters = { q: string; dateFrom: string; dateTo: string; paymentMethod: string; returns: "" | "with" | "without" };
-type Range = "today" | "week" | "month" | "all";
-
 const EMPTY: Filters = { q: "", dateFrom: "", dateTo: "", paymentMethod: "", returns: "" };
-
-function isoDay(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function rangeDates(range: Range): Pick<Filters, "dateFrom" | "dateTo"> {
-  const today = new Date();
-  if (range === "all") return { dateFrom: "", dateTo: "" };
-  if (range === "today") return { dateFrom: isoDay(today), dateTo: isoDay(today) };
-  if (range === "week") {
-    const start = new Date(today);
-    start.setDate(today.getDate() - 6);
-    return { dateFrom: isoDay(start), dateTo: isoDay(today) };
-  }
-  return { dateFrom: isoDay(new Date(today.getFullYear(), today.getMonth(), 1)), dateTo: isoDay(today) };
-}
-
-function activeRange(filters: Filters): Range | null {
-  for (const range of ["today", "week", "month", "all"] as Range[]) {
-    const dates = rangeDates(range);
-    if (dates.dateFrom === filters.dateFrom && dates.dateTo === filters.dateTo) return range;
-  }
-  return null;
-}
-
-const RANGE_LABELS: Record<Range, string> = { today: "اليوم", week: "آخر 7 أيام", month: "هذا الشهر", all: "الكل" };
 
 export function InvoicesPage() {
   const [filters, setFilters] = useState<Filters>(EMPTY);

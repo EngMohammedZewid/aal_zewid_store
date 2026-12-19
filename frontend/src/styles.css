@@ -260,3 +260,5 @@ input[readonly] { background: #f1f5f9; color: #475569; }
   .modal { max-height: none; overflow: visible; box-shadow: none; }
   .invoice-print { position: absolute; inset: 0 auto auto 0; width: 100%; }
 }
+
+.analytics-period { font-size: 1.05rem; margin: 4px 0 10px; }
