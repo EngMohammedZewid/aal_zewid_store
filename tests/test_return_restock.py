@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from core.db import get_connection, get_returnable_sale_items, init_db, record_sale_return
+from core.db import get_connection, get_returnable_sale_items, get_top_selling_products_data, init_db, record_sale_return
 from tests import test_financial_flows as flows
 
 
@@ -67,6 +67,20 @@ class ReturnRestockTests(unittest.TestCase):
         conn.close()
         self.return_units(sale_id, 1)
         self.assertEqual(self.get_stock(self.product_a_id), 77)
+
+    def test_top_products_count_pieces_on_old_rows(self):
+        sale_id = self.sell_cartons(2)
+        pieces = {"product_id": self.product_b_id, "quantity": 5, "unit_price": 80.0, "subtotal": 400.0}
+        self.record_sale_helper(self.session_id, [pieces])
+        self.return_units(sale_id, 1)
+        conn = get_connection(self.db_path)
+        conn.execute("UPDATE sale_items SET base_quantity=0")
+        conn.commit()
+        conn.close()
+        names, quantities = get_top_selling_products_data(db_path=self.db_path)
+        # 24 pieces of A sold, one 12-piece carton back; 5 pieces of B.
+        self.assertEqual(names, ["منتج أ", "منتج ب"])
+        self.assertEqual([float(q) for q in quantities], [12.0, 5.0])
 
 
 if __name__ == "__main__":

@@ -3289,8 +3289,9 @@ def get_top_selling_products_data(limit=5, db_path=DEFAULT_DB_PATH):
 def _legacy_base_quantity(quantity, base_quantity, pieces_per_unit):
     from decimal import Decimal
 
-    if base_quantity not in (None, ""):
+    if base_quantity not in (None, "") and Decimal(str(base_quantity)) > 0:
         return Decimal(str(base_quantity))
+    # Older rows stored base_quantity as 0: rebuild it from the unit size.
     pieces = Decimal(str(pieces_per_unit or 1))
     return Decimal(str(quantity or 0)) * pieces
 
