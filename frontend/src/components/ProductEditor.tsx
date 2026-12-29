@@ -94,6 +94,7 @@ export function ProductEditor({
   suppliers,
   products,
   mode,
+  stockFromPurchase = false,
   onSaved,
   onClose,
   onManageCategories,
@@ -103,14 +104,16 @@ export function ProductEditor({
   suppliers: SupplierOption[];
   products: ProductRecord[];
   mode: OperationMode | null;
-  onSaved: (message: string, keepOpen: boolean) => Promise<void>;
+  /** The product is being added from a purchase invoice, which will bring its stock. */
+  stockFromPurchase?: boolean;
+  onSaved: (message: string, keepOpen: boolean, productId: number) => Promise<void>;
   onClose: () => void;
   onManageCategories: () => void;
 }) {
   const isNew = product === null;
   const decimalInventory = Boolean(mode && !mode.legacy_stock_writes);
   const costLocked = decimalInventory && !isNew;
-  const stockLocked = decimalInventory;
+  const stockLocked = decimalInventory || stockFromPurchase;
 
   const [name, setName] = useState(product?.name ?? "");
   const [sku, setSku] = useState(product?.sku ?? "");
@@ -311,7 +314,7 @@ export function ProductEditor({
         }
       }
       const message = isNew ? `تمت إضافة «${payload.name}» برقم ${savedSku}.` : `تم حفظ «${payload.name}».`;
-      await onSaved(message, keepOpen);
+      await onSaved(message, keepOpen, productId);
       if (keepOpen) {
         setName("");
         setSku("");
@@ -394,7 +397,7 @@ export function ProductEditor({
             </label>
             <label>الكمية الحالية
               <input value={stock} dir="ltr" inputMode="numeric" className={fieldClass("stock")} readOnly={stockLocked} onChange={(event) => { setStock(event.target.value); clearField("stock"); }} />
-              {fieldErrors.stock ? <span className="field-error">{fieldErrors.stock}</span> : stockLocked && <span className="field-hint">تُعدَّل من تسوية المخزون.</span>}
+              {fieldErrors.stock ? <span className="field-error">{fieldErrors.stock}</span> : stockLocked && <span className="field-hint">{stockFromPurchase ? "تزيد عند استلام الفاتورة." : "تُعدَّل من تسوية المخزون."}</span>}
             </label>
             <label>حد التنبيه *
               <input value={reorder} dir="ltr" inputMode="numeric" className={fieldClass("reorder")} onChange={(event) => { setReorder(event.target.value); clearField("reorder"); }} />

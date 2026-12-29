@@ -1,15 +1,15 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
+import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
-import { money } from "../constants";
+import { OperationMode, ProductEditor, ProductRecord as Product } from "../components/ProductEditor";
+import { money, unitLabel } from "../constants";
 import { conversionFactorError, preferredPurchaseConversion, purchaseCostError, purchaseQuantityError } from "../decimalPolicy";
 
 type Supplier = { id: number; name: string; contact_person: string | null; phone: string | null; email: string | null; address: string | null };
-type Product = { id: number; name: string; sku: string; cost_price: number };
 type ProductUnit = { id: number; unit_name: string; pieces_per_unit: number; conversion_factor_decimal?: string | null };
 type PO = { id: number; po_date: string; supplier_name: string; total_cost: number; status: string };
 type POItem = { id: number; product_name: string; sku: string; quantity: number; unit_cost: number; quantity_decimal?: string | null; conversion_factor_decimal?: string | null; base_quantity_decimal?: string | null; base_unit_cost?: string | null };
-type OperationMode = { decimal_posting: boolean; legacy_stock_writes: boolean; state: string | null };
 type Quote = {
   quantity_decimal: string;
   conversion_factor_decimal: string;
@@ -21,6 +21,11 @@ type Quote = {
   weighted_average_preview: string | null;
 };
 type DraftItem = Quote & { product_id: number; purchase_unit_id: number; name: string };
+
+/** "2000.00000000" reads as "2000"; significant digits are kept. */
+function plain(value: string) {
+  return value.includes(".") ? value.replace(/\.?0+$/, "") : value;
+}
 
 export function SuppliersPage() {
   const [tab, setTab] = useState<"suppliers" | "orders">("suppliers");
@@ -40,15 +45,21 @@ export function SuppliersPage() {
   const [preview, setPreview] = useState<Quote | null>(null);
   const [details, setDetails] = useState<{ po: PO; items: POItem[] } | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [newProductOpen, setNewProductOpen] = useState(false);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [mode, setMode] = useState<OperationMode | null>(null);
   const [returnQty, setReturnQty] = useState<Record<number, string>>({});
 
   async function load() {
-    const [nextSuppliers, nextOrders, nextProducts] = await Promise.all([
+    const [nextSuppliers, nextOrders, nextProducts, nextCategories] = await Promise.all([
       api<Supplier[]>("/api/suppliers"),
       api<PO[]>("/api/purchase-orders"),
       api<Product[]>("/api/products"),
+      api<Category[]>("/api/categories"),
     ]);
+    setCategories(nextCategories);
     setSuppliers(nextSuppliers);
     setOrders(nextOrders);
     api<OperationMode>("/api/operations/mode").then(setMode).catch(() => setMode(null));
@@ -93,6 +104,14 @@ export function SuppliersPage() {
     }
     const units = await api<ProductUnit[]>(`/api/products/${nextProductId}/units`);
     setProductUnits(units);
+  }
+
+  async function handleProductSaved(message: string, keepOpen: boolean, savedId: number) {
+    await load();
+    await loadUnits(String(savedId));
+    setNotice(message);
+    setError("");
+    if (!keepOpen) setNewProductOpen(false);
   }
 
   function chooseUnit(nextUnitId: string) {
@@ -142,6 +161,7 @@ export function SuppliersPage() {
     setDraft([...draft, { ...preview, product_id: product.id, purchase_unit_id: Number(purchaseUnitId), name: product.name }]);
     setPreview(null);
     setError("");
+    setNotice("");
   }
 
   async function saveOrder() {
@@ -162,6 +182,8 @@ export function SuppliersPage() {
       setCreating(false);
       setDraft([]);
       setPreview(null);
+      setError("");
+      setNotice("تم حفظ الفاتورة. اضغط «تسجيل الاستلام» لإضافة الكميات إلى المخزون.");
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "تعذر إنشاء أمر الشراء");
@@ -173,13 +195,16 @@ export function SuppliersPage() {
       if (mode?.decimal_posting) {
         await api(`/api/purchase-orders/${po.id}/receive-decimal`, { method: "POST", body: JSON.stringify({ posting_key: crypto.randomUUID() }) });
       } else if (mode?.legacy_stock_writes) {
-        await api(`/api/purchase-orders/${po.id}/receive`, { method: "POST" });
+        const result = await api<{ message: string }>(`/api/purchase-orders/${po.id}/receive`, { method: "POST" });
+        setNotice(result.message);
       } else {
         setError(mode?.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. الاستلام متوقف حتى اعتماد الرصيد العشري." : "استلام الكميات العشرية غير متاح في هذا الوضع.");
         return;
       }
+      setError("");
       await load();
     } catch (err) {
+      setNotice("");
       setError(err instanceof ApiError ? err.message : "تعذر الاستلام");
     }
   }
@@ -210,7 +235,8 @@ export function SuppliersPage() {
   return (
     <div>
       <div className="page-head"><h1>المورّدون وطلبات الشراء</h1></div>
-      {error && <div className="error">{error}</div>}
+      {error && !creating && <div className="error">{error}</div>}
+      {notice && !creating && <div className="success" role="status">{notice}</div>}
       <div className="tabs">
         <button className={tab === "suppliers" ? "active" : ""} onClick={() => setTab("suppliers")}>دليل المورّدين</button>
         <button className={tab === "orders" ? "active" : ""} onClick={() => setTab("orders")}>أوامر الشراء</button>
@@ -225,7 +251,7 @@ export function SuppliersPage() {
         </section>
       ) : (
         <section className="panel">
-          <div className="page-head"><h2>سجل أوامر الشراء</h2><button className="btn btn-green" onClick={() => setCreating(true)}>إنشاء أمر شراء</button></div>
+          <div className="page-head"><h2>سجل أوامر الشراء</h2><button className="btn btn-green" onClick={() => { setError(""); setNotice(""); setCreating(true); }}>إنشاء أمر شراء</button></div>
           <table>
             <thead><tr><th>الرقم</th><th>التاريخ</th><th>المورّد</th><th>التكلفة</th><th>الحالة</th><th></th></tr></thead>
             <tbody>
@@ -258,41 +284,64 @@ export function SuppliersPage() {
       {creating && (
         <Modal title="أمر شراء جديد" onClose={() => setCreating(false)}>
           <div className="form-grid">
+            {error && <div className="error" role="alert">{error}</div>}
+            {notice && <div className="success" role="status">{notice}</div>}
             <label>المورّد
               <select value={supplierId} onChange={(event) => setSupplierId(event.target.value)}>
                 <option value="">اختر</option>
                 {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
               </select>
             </label>
-            <div className="toolbar">
-              <select value={productId} onChange={(event) => loadUnits(event.target.value)}>
-                <option value="">المنتج</option>
-                {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
-              </select>
-              <select value={purchaseUnitId} onChange={(event) => chooseUnit(event.target.value)}>
-                <option value="">وحدة الشراء</option>
-                {productUnits.map((unit) => <option key={unit.id} value={unit.id}>{unit.unit_name}</option>)}
-              </select>
-              <input type="text" inputMode="decimal" value={quantity} onChange={(event) => { setQuantity(event.target.value); setPreview(null); }} placeholder="كمية الشراء" />
-              <input type="text" inputMode="decimal" value={conversion} onChange={(event) => { setConversion(event.target.value); setPreview(null); }} placeholder="معامل التحويل" />
-              <input type="text" inputMode="decimal" value={unitCost} onChange={(event) => { setUnitCost(event.target.value); setPreview(null); }} placeholder="تكلفة وحدة الشراء" />
+            <div className="toolbar purchase-line">
+              <label>المنتج
+                <select value={productId} onChange={(event) => loadUnits(event.target.value)}>
+                  <option value="">اختر المنتج</option>
+                  {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+                </select>
+              </label>
+              <button className="btn btn-green" type="button" onClick={() => setNewProductOpen(true)}>+ منتج جديد</button>
+              <label>وحدة الشراء
+                <select value={purchaseUnitId} onChange={(event) => chooseUnit(event.target.value)}>
+                  <option value="">اختر الوحدة</option>
+                  {productUnits.map((unit) => <option key={unit.id} value={unit.id}>{unitLabel(unit.unit_name)}{mode?.legacy_stock_writes ? ` (${unit.pieces_per_unit})` : ""}</option>)}
+                </select>
+              </label>
+              <label>الكمية<input type="text" inputMode="decimal" value={quantity} onChange={(event) => { setQuantity(event.target.value); setPreview(null); }} placeholder="كمية الشراء" /></label>
+              <label>{mode?.legacy_stock_writes ? "عدد القطع في الوحدة" : "معامل التحويل"}<input type="text" inputMode="decimal" readOnly={mode?.legacy_stock_writes} value={conversion} onChange={(event) => { setConversion(event.target.value); setPreview(null); }} placeholder="معامل التحويل" /></label>
+              <label>سعر شراء الوحدة<input type="text" inputMode="decimal" value={unitCost} onChange={(event) => { setUnitCost(event.target.value); setPreview(null); }} placeholder="تكلفة وحدة الشراء" /></label>
               <button className="btn btn-muted" type="button" onClick={previewLine}>معاينة</button>
               <button className="btn btn-muted" type="button" onClick={addDraft}>إضافة</button>
             </div>
             <p className="note">{mode?.decimal_posting
               ? "الاستلام يرحّل الكمية العشرية ومتوسط التكلفة بعد اعتماد الرصيد."
-              : "أمر الشراء العشري يُحفظ للمعاينة. ترحيل الاستلام يعمل فقط بعد اعتماد الرصيد العشري وتوافق مؤشرات التشغيل."}</p>
+              : mode?.legacy_stock_writes
+                ? "المخزون يزيد بعدد القطع عند «تسجيل الاستلام»، وتكلفة المنتج تصبح آخر سعر شراء. سعر البيع لا يتغير."
+                : "الاستلام متوقف حتى اعتماد الرصيد العشري."}</p>
             {preview && (
               <p className="note">
-                الكمية الأساسية: {preview.base_quantity_decimal} — إجمالي التكلفة: {preview.line_total_decimal} — تكلفة الوحدة الأساسية: {preview.base_unit_cost}
-                {" — "}متوسط التكلفة الجديد: {preview.weighted_average_preview ?? "غير متاح"}
+                الكمية الأساسية: {plain(preview.base_quantity_decimal)} — إجمالي التكلفة: {plain(preview.line_total_decimal)} — تكلفة الوحدة الأساسية: {plain(preview.base_unit_cost)}
+                {!mode?.legacy_stock_writes && <>{" — "}متوسط التكلفة الجديد: {preview.weighted_average_preview ?? "غير متاح"}</>}
               </p>
             )}
-            <ul>{draft.map((item, index) => <li key={index}>{item.name} × {item.quantity_decimal} × {item.conversion_factor_decimal} = {item.base_quantity_decimal} بتكلفة {item.line_total_decimal}</li>)}</ul>
+            <ul>{draft.map((item, index) => <li key={index}>{item.name}: {plain(item.quantity_decimal)} × {plain(item.conversion_factor_decimal)} = {plain(item.base_quantity_decimal)} بتكلفة {plain(item.line_total_decimal)}</li>)}</ul>
             <button className="btn btn-primary" disabled={!supplierId || draft.length === 0} onClick={saveOrder}>حفظ الأمر</button>
           </div>
         </Modal>
       )}
+      {newProductOpen && (
+        <ProductEditor
+          product={null}
+          categories={categories}
+          suppliers={suppliers}
+          products={products}
+          mode={mode}
+          stockFromPurchase
+          onSaved={handleProductSaved}
+          onClose={() => setNewProductOpen(false)}
+          onManageCategories={() => setCategoriesOpen(true)}
+        />
+      )}
+      {categoriesOpen && <CategoriesManager categories={categories} onChanged={load} onClose={() => setCategoriesOpen(false)} />}
       {details && (
         <Modal title={`أمر شراء #${details.po.id}`} onClose={() => setDetails(null)}>
           <table>

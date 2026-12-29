@@ -263,8 +263,11 @@ class ReceiptTests(unittest.TestCase):
             connection.close()
         self.assertEqual(line, ("2.0000", "24.0000", "48.00000000", "480.000000", "10.000000", "240.00"))
         self.assertEqual(status, "قيد الانتظار")
-        self.assertFalse(mark_po_received(po_id, db_path=self.db_path)[0])
-        self.assertEqual(self._product_row()[0], before[0])
+        # Legacy receiving counts the 48 base pieces, not the 2 cartons.
+        received = mark_po_received(po_id, db_path=self.db_path)
+        self.assertTrue(received[0], received[1])
+        self.assertEqual(self._product_row()[0], before[0] + 48)
+        self.assertEqual(self._sale_snapshot(), sales_before)
 
     def test_receipts_opening_balance_duplicate_and_rollback(self):
         sales_before = self._sale_snapshot()
