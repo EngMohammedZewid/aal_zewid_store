@@ -2000,7 +2000,23 @@ def create_purchase_order(supplier_id, items, total_cost, db_path=DEFAULT_DB_PAT
         conn.close()
 
 
+def _apply_last_purchase_cost(cursor, item):
+    """Make the received price the product cost. Selling prices are not changed."""
+    piece_cost = float(Decimal(item["base_unit_cost"]).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    now = _now_str()
+    cursor.execute("UPDATE products SET cost_price=? WHERE id=?", (piece_cost, item["product_id"]))
+    cursor.execute(
+        "UPDATE product_units SET cost_price=?, updated_at=? WHERE product_id=? AND pieces_per_unit=1",
+        (piece_cost, now, item["product_id"]),
+    )
+    cursor.execute(
+        "UPDATE product_units SET cost_price=?, updated_at=? WHERE id=? AND product_id=? AND pieces_per_unit<>1",
+        (float(item["purchase_unit_cost_decimal"]), now, item["purchase_unit_id"], item["product_id"]),
+    )
+
+
 def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
+    """Receive an order into the legacy stock, counted in base pieces."""
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -2012,20 +2028,21 @@ def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
         row = cursor.fetchone()
         if not row:
             return False, "أمر الشراء غير موجود."
-        if _column_exists(cursor, "purchase_order_items", "quantity_decimal"):
-            cursor.execute(
-                "SELECT 1 FROM purchase_order_items WHERE po_id=? AND quantity_decimal IS NOT NULL LIMIT 1",
-                (po_id,),
-            )
-            if cursor.fetchone() is not None:
-                return False, "ترحيل أمر الشراء العشري غير مفعّل."
         if row["status"] == "تم الاستلام":
             return False, "أمر الشراء مسجل كـ 'تم الاستلام' مسبقاً."
 
         cursor.execute("UPDATE purchase_orders SET status='تم الاستلام' WHERE id=?", (po_id,))
-        cursor.execute("SELECT product_id, quantity FROM purchase_order_items WHERE po_id=?", (po_id,))
+        cursor.execute("SELECT * FROM purchase_order_items WHERE po_id=? ORDER BY id", (po_id,))
         for item in cursor.fetchall():
-            cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (item["quantity"], item["product_id"]))
+            if "base_quantity_decimal" not in item.keys() or item["base_quantity_decimal"] is None:
+                cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (item["quantity"], item["product_id"]))
+                continue
+            pieces = Decimal(item["base_quantity_decimal"])
+            if pieces != pieces.to_integral_value():
+                conn.rollback()
+                return False, "كمية الاستلام بالقطعة يجب أن تكون رقماً صحيحاً. راجع الكمية وعدد القطع في الوحدة."
+            cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (int(pieces), item["product_id"]))
+            _apply_last_purchase_cost(cursor, item)
         conn.commit()
         return True, "تم استلام أمر الشراء وإضافة الكميات إلى المخزون بنجاح!"
     except Exception:

@@ -262,3 +262,6 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 }
 
 .analytics-period { font-size: 1.05rem; margin: 4px 0 10px; }
+
+.purchase-line { align-items: end; }
+.purchase-line select { max-width: 260px; }

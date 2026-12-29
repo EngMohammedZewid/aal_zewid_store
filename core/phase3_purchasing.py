@@ -243,9 +243,9 @@ def create_snapshot_purchase_order(supplier_id, lines, db_path):
     """Save a purchase order and freeze each line's unit, conversion, and cost.
 
     This does not receive stock and does not change average cost or selling price.
+    The production database is accepted: a pending order is ordinary shop data, and
+    ``mark_po_received`` receives it while legacy stock is active.
     """
-    if is_production_database(db_path):
-        return False, "تم رفض قاعدة بيانات الإنتاج."
     if not lines:
         return False, "أضف صنفاً واحداً على الأقل لأمر الشراء."
     try:
