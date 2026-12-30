@@ -634,7 +634,7 @@ self.cart = [
 **Business Logic:**
 - Inventory decremented on sale confirmation (not during browse)
 - Loyalty points awarded if non-generic customer selected
-- Tax hardcoded at 8% (VAT rate)
+- Tax rate comes from `app_settings` (default 8%), set on the web settings page
 - Discount applied as flat amount (not percentage)
 
 ---

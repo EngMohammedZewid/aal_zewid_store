@@ -263,7 +263,7 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 @media print {
   body:has(> .receipt) > :not(.receipt) { display: none !important; }
   body:has(> .receipt) { background: #fff; }
-  .receipt { display: block; color: #000; font-size: 12px; line-height: 1.5; }
+  .receipt { display: block; margin: 0 auto; color: #000; font-size: 12px; line-height: 1.5; }
   .receipt-58 { width: 48mm; font-size: 11px; }
   .receipt-80 { width: 72mm; }
   .receipt-A4 { font-size: 14px; }
