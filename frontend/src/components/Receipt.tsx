@@ -38,25 +38,48 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
     return () => window.clearTimeout(timer);
   }, []);
 
-  const returned = Number(sale.returned_total || 0);
-  const sheet = settings.receipt_paper === "A4" || settings.receipt_paper === "A5";
-  const page = sheet ? `size: ${settings.receipt_paper} portrait; margin: ${settings.receipt_paper === "A4" ? 12 : 9}mm;` : "margin: 0;";
+  const paper = settings.receipt_paper;
+  const sheet = paper === "A4" || paper === "A5";
+  const page = sheet
+    ? `size: ${paper} portrait; margin: ${paper === "A4" ? "12mm 12mm 14mm" : "8mm 8mm 11mm"}; @bottom-center { content: "صفحة " counter(page) " من " counter(pages); font: 10px "Segoe UI", Tahoma, Arial, sans-serif; direction: rtl; color: #555; }`
+    : "margin: 0;";
   return createPortal(
     <div className={`receipt receipt-${settings.receipt_paper} ${sheet ? "receipt-sheet" : ""}`} dir="rtl">
       <style>{`@media print { @page { ${page} } }`}</style>
+      {sheet ? <SheetInvoice sale={sale} items={items} settings={settings} /> : <RollReceipt sale={sale} items={items} settings={settings} />}
+    </div>,
+    document.body,
+  );
+}
+
+type InvoiceProps = { sale: ReceiptSale; items: ReceiptItem[]; settings: ShopSettings };
+
+/** A full-page invoice for A5 and A4. */
+function SheetInvoice({ sale, items, settings }: InvoiceProps) {
+  const returned = Number(sale.returned_total || 0);
+  const tax = Number(sale.tax_amount || 0);
+  const discount = Number(sale.discount || 0);
+  const lines = items.reduce((sum, item) => sum + Number(item.subtotal), 0);
+  return (
+    <>
       <header>
-        {settings.store_name && <h1>{settings.store_name}</h1>}
-        {settings.store_address && <p>{settings.store_address}</p>}
-        {settings.store_phone && <p dir="ltr">{settings.store_phone}</p>}
+        <div className="invoice-shop">
+          {settings.store_name && <h1>{settings.store_name}</h1>}
+          {settings.store_address && <p>{settings.store_address}</p>}
+          {settings.store_phone && <p>ت: <bdi dir="ltr">{settings.store_phone}</bdi></p>}
+        </div>
+        <div className="invoice-title">
+          <h2>فاتورة مبيعات</h2>
+          <p>رقم <strong>{sale.id}</strong></p>
+        </div>
       </header>
-      <dl>
-        <div><dt>فاتورة</dt><dd>#{sale.id}</dd></div>
-        <div><dt>التاريخ</dt><dd dir="ltr">{sale.sale_date.slice(0, 16)}</dd></div>
-        {sale.customer_name && <div><dt>العميل</dt><dd>{sale.customer_name}</dd></div>}
+      <dl className="invoice-info">
+        <div><dt>العميل</dt><dd>{sale.customer_name || "عميل نقدي"}</dd></div>
+        <div><dt>التاريخ</dt><dd><bdi dir="ltr">{sale.sale_date.slice(0, 16)}</bdi></dd></div>
+        <div><dt>طريقة الدفع</dt><dd>{sale.payment_method}</dd></div>
         {sale.cashier_name && <div><dt>الكاشير</dt><dd>{sale.cashier_name}</dd></div>}
-        <div><dt>الدفع</dt><dd>{sale.payment_method}</dd></div>
       </dl>
-      {sheet ? <table>
+      <table>
         <thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead>
         <tbody>
           {items.map((item, index) => (
@@ -70,29 +93,62 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
             </tr>
           ))}
         </tbody>
-      </table> : <table>
-        <tbody>
-          {items.map((item, index) => (
-            <tr key={index}>
-              <td>
-                {item.product_name}
-                <small>{item.quantity_label ?? item.quantity} {unitLabel(item.unit_name)} × {money(Number(item.unit_price))}</small>
-              </td>
-              <td>{money(Number(item.subtotal))}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>}
-      <dl className="receipt-totals">
-        {sale.subtotal_amount != null && Number(sale.subtotal_amount) !== Number(sale.total_amount) && <div><dt>المجموع</dt><dd>{money(sale.subtotal_amount)}</dd></div>}
-        {Number(sale.tax_amount || 0) > 0 && <div><dt>الضريبة</dt><dd>{money(sale.tax_amount)}</dd></div>}
-        {Number(sale.discount || 0) > 0 && <div><dt>الخصم</dt><dd>{money(sale.discount)}-</dd></div>}
-        <div className="receipt-total"><dt>الإجمالي</dt><dd>{money(sale.total_amount)}</dd></div>
-        {returned > 0 && <div><dt>المرتجع</dt><dd>{money(returned)}-</dd></div>}
-        {returned > 0 && <div><dt>الصافي</dt><dd>{money(Number(sale.total_amount) - returned)}</dd></div>}
-      </dl>
+      </table>
+      <div className="invoice-summary">
+        <p>عدد الأصناف: <strong>{items.length}</strong></p>
+        <dl>
+          {(tax > 0 || discount > 0) && <div><dt>المجموع</dt><dd>{money(lines)}</dd></div>}
+          {tax > 0 && <div><dt>الضريبة</dt><dd>{money(tax)}</dd></div>}
+          {discount > 0 && <div><dt>الخصم</dt><dd><bdi dir="ltr">-{money(discount)}</bdi></dd></div>}
+          <div className="invoice-total"><dt>الإجمالي</dt><dd>{money(sale.total_amount)} جنيه</dd></div>
+          {returned > 0 && <div><dt>المرتجع</dt><dd><bdi dir="ltr">-{money(returned)}</bdi></dd></div>}
+          {returned > 0 && <div className="invoice-net"><dt>الصافي</dt><dd>{money(Number(sale.total_amount) - returned)} جنيه</dd></div>}
+        </dl>
+      </div>
       {settings.receipt_footer && <footer>{settings.receipt_footer}</footer>}
-    </div>,
-    document.body,
+    </>
+  );
+}
+
+/** A narrow receipt for 58 mm and 80 mm rolls. */
+function RollReceipt({ sale, items, settings }: InvoiceProps) {
+  const returned = Number(sale.returned_total || 0);
+  return (
+    <>
+        <header>
+          {settings.store_name && <h1>{settings.store_name}</h1>}
+          {settings.store_address && <p>{settings.store_address}</p>}
+          {settings.store_phone && <p dir="ltr">{settings.store_phone}</p>}
+        </header>
+        <dl>
+          <div><dt>فاتورة</dt><dd>#{sale.id}</dd></div>
+          <div><dt>التاريخ</dt><dd dir="ltr">{sale.sale_date.slice(0, 16)}</dd></div>
+          {sale.customer_name && <div><dt>العميل</dt><dd>{sale.customer_name}</dd></div>}
+          {sale.cashier_name && <div><dt>الكاشير</dt><dd>{sale.cashier_name}</dd></div>}
+          <div><dt>الدفع</dt><dd>{sale.payment_method}</dd></div>
+        </dl>
+        <table>
+          <tbody>
+            {items.map((item, index) => (
+              <tr key={index}>
+                <td>
+                  {item.product_name}
+                  <small>{item.quantity_label ?? item.quantity} {unitLabel(item.unit_name)} × {money(Number(item.unit_price))}</small>
+                </td>
+                <td>{money(Number(item.subtotal))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <dl className="receipt-totals">
+          {sale.subtotal_amount != null && Number(sale.subtotal_amount) !== Number(sale.total_amount) && <div><dt>المجموع</dt><dd>{money(sale.subtotal_amount)}</dd></div>}
+          {Number(sale.tax_amount || 0) > 0 && <div><dt>الضريبة</dt><dd>{money(sale.tax_amount)}</dd></div>}
+          {Number(sale.discount || 0) > 0 && <div><dt>الخصم</dt><dd>{money(sale.discount)}-</dd></div>}
+          <div className="receipt-total"><dt>الإجمالي</dt><dd>{money(sale.total_amount)}</dd></div>
+          {returned > 0 && <div><dt>المرتجع</dt><dd>{money(returned)}-</dd></div>}
+          {returned > 0 && <div><dt>الصافي</dt><dd>{money(Number(sale.total_amount) - returned)}</dd></div>}
+        </dl>
+        {settings.receipt_footer && <footer>{settings.receipt_footer}</footer>}
+    </>
   );
 }
