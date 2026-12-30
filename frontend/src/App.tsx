@@ -8,6 +8,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { InventoryConfigurationPage } from "./pages/InventoryConfigurationPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { InvoicesPage } from "./pages/InvoicesPage";
+import { InvestorsPage } from "./pages/InvestorsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PosPage } from "./pages/PosPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -35,6 +36,7 @@ export function App() {
       <Route path="/suppliers" element={<Guard manager><SuppliersPage /></Guard>} />
       <Route path="/customers" element={<Guard manager><CustomersPage /></Guard>} />
       <Route path="/analytics" element={<Guard manager><AnalyticsPage /></Guard>} />
+      <Route path="/investors" element={<Guard manager><InvestorsPage /></Guard>} />
       <Route path="/users" element={<Guard manager><UsersPage /></Guard>} />
       <Route path="/settings" element={<Guard manager><SettingsPage /></Guard>} />
       <Route path="*" element={<Navigate to="/" replace />} />

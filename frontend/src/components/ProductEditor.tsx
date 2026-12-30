@@ -21,6 +21,9 @@ export type ProductRecord = {
   on_hand_label?: string;
   on_hand_cost?: string | number | null;
   cutover_state?: string | null;
+  is_service?: boolean;
+  investor_id?: number | null;
+  investor_name?: string | null;
 };
 export type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
 export type SupplierOption = { id: number; name: string };
@@ -123,6 +126,9 @@ export function ProductEditor({
   const [selling, setSelling] = useState(product ? String(product.selling_price) : "");
   const [stock, setStock] = useState(product ? String(product.stock_quantity) : "0");
   const [reorder, setReorder] = useState(product ? String(product.reorder_level) : "5");
+  const [isService, setIsService] = useState(Boolean(product?.is_service));
+  const [investorId, setInvestorId] = useState(product?.investor_id ? String(product.investor_id) : "");
+  const [investors, setInvestors] = useState<Array<{ id: number; name: string }>>([]);
   const [baseUnitName, setBaseUnitName] = useState("Piece");
   const [units, setUnits] = useState<UnitRow[]>(() => [newRow("Piece", true)]);
   const [unitConfig, setUnitConfig] = useState<UnitConfiguration | null>(null);
@@ -131,6 +137,13 @@ export function ProductEditor({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadingUnits, setLoadingUnits] = useState(!isNew);
+
+  useEffect(() => {
+    if (decimalInventory) return;
+    api<Array<{ id: number; name: string }>>("/api/investors")
+      .then(setInvestors)
+      .catch(() => setError("تعذر تحميل الممولين. اقفل الشاشة وافتحها تاني."));
+  }, [decimalInventory]);
 
   useEffect(() => {
     if (!product) return;
@@ -242,8 +255,8 @@ export function ProductEditor({
     else if (!cleanSku && isNew && !category?.next_sku) errors.sku = "اكتب SKU أو اختر تصنيفاً له رمز.";
     if (!costLocked && costValue === null) errors.cost = "أدخل سعر تكلفة صحيحاً (رقم موجب، حتى خانتين عشريتين).";
     if (sellingValue === null) errors.selling = "أدخل سعر بيع صحيحاً (رقم موجب، حتى خانتين عشريتين).";
-    if (!stockLocked && parseCount(stock) === null) errors.stock = "الكمية رقم صحيح موجب.";
-    if (parseCount(reorder) === null) errors.reorder = "حد التنبيه رقم صحيح موجب.";
+    if (!stockLocked && !isService && parseCount(stock) === null) errors.stock = "الكمية رقم صحيح موجب.";
+    if (!isService && parseCount(reorder) === null) errors.reorder = "حد التنبيه رقم صحيح موجب.";
     const names = new Set<string>();
     for (const row of units) {
       const pieces = Number(normalizeNumber(row.pieces));
@@ -280,8 +293,9 @@ export function ProductEditor({
       supplier_id: supplierId ? Number(supplierId) : null,
       cost_price: costLocked ? Number(product?.cost_price ?? 0) : costValue,
       selling_price: sellingValue,
-      stock_quantity: stockLocked ? Number(product?.stock_quantity ?? 0) : parseCount(stock),
-      reorder_level: parseCount(reorder),
+      stock_quantity: stockLocked || isService ? Number(product?.stock_quantity ?? 0) : parseCount(stock),
+      reorder_level: isService ? 0 : parseCount(reorder),
+      ...(decimalInventory ? {} : { is_service: isService, investor_id: investorId && !isService ? Number(investorId) : null }),
       base_unit_name: isNew && decimalInventory ? baseUnitName : undefined,
       units: units.map((row) => ({
         unit_name: row.unit_name,
@@ -381,6 +395,23 @@ export function ProductEditor({
                 {suppliers.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
               </select>
             </label>
+            {!decimalInventory && !stockFromPurchase && (
+              <label>النوع
+                <select value={isService ? "service" : "goods"} onChange={(event) => setIsService(event.target.value === "service")}>
+                  <option value="goods">بضاعة لها مخزون</option>
+                  <option value="service">خدمة بدون مخزون (زي التصوير)</option>
+                </select>
+              </label>
+            )}
+            {!decimalInventory && !isService && (
+              <label>اتشرى بفلوس مين؟
+                <select value={investorId} onChange={(event) => setInvestorId(event.target.value)}>
+                  <option value="">فلوس المحل</option>
+                  {investors.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+                </select>
+                {!isNew && investorId !== String(product?.investor_id ?? "") && <span className="field-hint">المخزون الموجود هينتقل للاختيار الجديد. المبيعات القديمة هتفضل على صاحبها.</span>}
+              </label>
+            )}
           </div>
         </section>
 
@@ -395,14 +426,14 @@ export function ProductEditor({
               <input value={selling} dir="ltr" inputMode="decimal" className={fieldClass("selling")} placeholder="0.00" onChange={(event) => { setSelling(event.target.value); clearField("selling"); }} />
               {fieldErrors.selling && <span className="field-error">{fieldErrors.selling}</span>}
             </label>
-            <label>الكمية الحالية
+            {!isService && <label>الكمية الحالية
               <input value={stock} dir="ltr" inputMode="numeric" className={fieldClass("stock")} readOnly={stockLocked} onChange={(event) => { setStock(event.target.value); clearField("stock"); }} />
               {fieldErrors.stock ? <span className="field-error">{fieldErrors.stock}</span> : stockLocked && <span className="field-hint">{stockFromPurchase ? "تزيد عند استلام الفاتورة." : "تُعدَّل من تسوية المخزون."}</span>}
-            </label>
-            <label>حد التنبيه *
+            </label>}
+            {!isService && <label>حد التنبيه *
               <input value={reorder} dir="ltr" inputMode="numeric" className={fieldClass("reorder")} onChange={(event) => { setReorder(event.target.value); clearField("reorder"); }} />
               {fieldErrors.reorder ? <span className="field-error">{fieldErrors.reorder}</span> : <span className="field-hint">ينبّهك عندما يقل المخزون عنه.</span>}
-            </label>
+            </label>}
           </div>
           <div className={`pe-margin ${profit !== null && profit < 0 ? "is-loss" : ""}`}>
             {profit === null

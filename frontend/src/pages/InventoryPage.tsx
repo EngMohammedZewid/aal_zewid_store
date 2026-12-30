@@ -3,6 +3,7 @@ import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
 import { ProductImport } from "../components/ProductImport";
+import { SectionsManager } from "../components/SectionsManager";
 import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
 import { money } from "../constants";
 
@@ -18,6 +19,7 @@ export function InventoryPage() {
   const [stockOpen, setStockOpen] = useState(false);
   const [stockQty, setStockQty] = useState("0");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -107,6 +109,7 @@ export function InventoryPage() {
           <button className="btn btn-primary" onClick={() => openEditor("new")}>+ إضافة منتج جديد</button>
           {mode?.legacy_stock_writes && <button className="btn btn-green" onClick={() => { setNotice(""); setImportOpen(true); }}>📊 استيراد من Excel</button>}
           <button className="btn btn-dark" onClick={() => setCategoriesOpen(true)}>🏷️ إدارة التصنيفات</button>
+          <button className="btn btn-dark" onClick={() => setSectionsOpen(true)}>🗂️ المجالات</button>
           <button className="btn btn-muted" onClick={() => setLowOnly((value) => !value)}>{lowOnly ? "عرض كل المنتجات" : "⚠️ نواقص المخزون"}</button>
         </div>
       </div>
@@ -128,9 +131,9 @@ export function InventoryPage() {
             </thead>
             <tbody>
               {visible.map((product) => (
-                <tr key={product.id} className={`${product.inventory_authority === "decimal" ? "" : product.stock_quantity <= product.reorder_level ? "low-stock" : ""} ${selected?.id === product.id ? "selected" : ""} clickable`} onClick={() => setSelected(product)}>
-                  <td>{product.id}</td><td>{product.sku}</td><td>{product.name}</td><td>{product.category_name || "—"}</td><td>{product.supplier_name || "—"}</td>
-                  <td>{product.inventory_authority === "decimal" ? (product.on_hand_cost ?? "غير مهيأ") : money(product.cost_price)}</td><td>{money(product.selling_price)}</td><td>{product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td><td>{product.reorder_level}</td>
+                <tr key={product.id} className={`${product.inventory_authority === "decimal" || product.is_service ? "" : product.stock_quantity <= product.reorder_level ? "low-stock" : ""} ${selected?.id === product.id ? "selected" : ""} clickable`} onClick={() => setSelected(product)}>
+                  <td>{product.id}</td><td>{product.sku}</td><td>{product.name}{product.investor_name && <> <span className="badge badge-code">{product.investor_name}</span></>}</td><td>{product.category_name || "—"}</td><td>{product.supplier_name || "—"}</td>
+                  <td>{product.inventory_authority === "decimal" ? (product.on_hand_cost ?? "غير مهيأ") : money(product.cost_price)}</td><td>{money(product.selling_price)}</td><td>{product.is_service ? "خدمة" : product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td><td>{product.is_service ? "—" : product.reorder_level}</td>
                 </tr>
               ))}
             </tbody>
@@ -138,7 +141,7 @@ export function InventoryPage() {
         </div>
         <div className="actions" style={{ marginTop: 12 }}>
           <button className="btn btn-muted" disabled={!selected} onClick={() => selected && openEditor(selected)}>تعديل المحدد</button>
-          <button className="btn btn-muted" disabled={!selected || (!mode?.legacy_stock_writes && !mode?.decimal_posting)} onClick={() => { if (!selected) return; setStockQty(mode?.decimal_posting ? "" : String(selected.stock_quantity)); setStockOpen(true); }}>تعديل المخزون</button>
+          <button className="btn btn-muted" disabled={!selected || selected.is_service || (!mode?.legacy_stock_writes && !mode?.decimal_posting)} onClick={() => { if (!selected) return; setStockQty(mode?.decimal_posting ? "" : String(selected.stock_quantity)); setStockOpen(true); }}>تعديل المخزون</button>
           <button className="btn btn-danger" disabled={!selected} onClick={removeProduct}>حذف المحدد</button>
         </div>
       </section>
@@ -172,6 +175,8 @@ export function InventoryPage() {
           onSaved={async (message) => { setImportOpen(false); setNotice(message); await load(); }}
         />
       )}
+
+      {sectionsOpen && <SectionsManager onClose={() => setSectionsOpen(false)} />}
 
       {categoriesOpen && (
         <CategoriesManager categories={categories} onChanged={load} onClose={() => setCategoriesOpen(false)} />
