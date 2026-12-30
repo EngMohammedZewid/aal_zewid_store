@@ -40,6 +40,13 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await expect(page.getByRole("status")).toContainText("Staging Sheet");
   await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
 
+  const productSearch = page.getByRole("searchbox", { name: "بحث في المنتجات" });
+  await productSearch.fill("no such product");
+  await expect(page.getByText("لا توجد منتجات تطابق البحث.")).toBeVisible();
+  await productSearch.fill("sheet stag");
+  await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
+  await productSearch.fill("");
+
   await page.getByRole("cell", { name: "Staging Sheet" }).click();
   await page.getByRole("button", { name: "تعديل المحدد" }).click();
   const editModal = page.locator(".modal").filter({ hasText: "تعديل «Staging Sheet»" });

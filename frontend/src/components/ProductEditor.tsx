@@ -68,7 +68,7 @@ function parseCount(value: string): number | null {
   return Number(text);
 }
 
-function nameKey(name: string) {
+export function nameKey(name: string) {
   return name
     .replace(/[ً-ْٰـ]/g, "")
     .replace(/[أإآٱ]/g, "ا")
