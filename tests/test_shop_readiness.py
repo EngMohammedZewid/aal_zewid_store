@@ -81,6 +81,7 @@ class SettingsTests(ShopTestCase):
         for value in ("-1", "101", "abc", "", "NaN", "1.234"):
             self.assertEqual(self.set_tax(value).status_code, 400, value)
         self.assertEqual(self.client.put("/api/settings", json={"receipt_paper": "70"}).status_code, 400)
+        self.assertEqual(self.client.put("/api/settings", json={"receipt_paper": "A5"}).json()["receipt_paper"], "A5")
         self.assertEqual(self.client.put("/api/settings", json={"store_name": "x" * 81}).status_code, 400)
         self.assertEqual(self.set_tax("14.50").json()["tax_percent"], "14.5")
         self.assertEqual(self.client.put("/api/settings", json={"store_name": " محل "}).json()["store_name"], "محل")

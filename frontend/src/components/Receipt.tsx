@@ -39,9 +39,11 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
   }, []);
 
   const returned = Number(sale.returned_total || 0);
+  const sheet = settings.receipt_paper === "A4" || settings.receipt_paper === "A5";
+  const page = sheet ? `size: ${settings.receipt_paper} portrait; margin: ${settings.receipt_paper === "A4" ? 12 : 9}mm;` : "margin: 0;";
   return createPortal(
-    <div className={`receipt receipt-${settings.receipt_paper}`} dir="rtl">
-      <style>{`@media print { @page { margin: ${settings.receipt_paper === "A4" ? "12mm" : "0"}; } }`}</style>
+    <div className={`receipt receipt-${settings.receipt_paper} ${sheet ? "receipt-sheet" : ""}`} dir="rtl">
+      <style>{`@media print { @page { ${page} } }`}</style>
       <header>
         {settings.store_name && <h1>{settings.store_name}</h1>}
         {settings.store_address && <p>{settings.store_address}</p>}
@@ -54,7 +56,21 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
         {sale.cashier_name && <div><dt>الكاشير</dt><dd>{sale.cashier_name}</dd></div>}
         <div><dt>الدفع</dt><dd>{sale.payment_method}</dd></div>
       </dl>
-      <table>
+      {sheet ? <table>
+        <thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead>
+        <tbody>
+          {items.map((item, index) => (
+            <tr key={index}>
+              <td>{index + 1}</td>
+              <td>{item.product_name}</td>
+              <td>{unitLabel(item.unit_name)}</td>
+              <td>{item.quantity_label ?? item.quantity}</td>
+              <td>{money(Number(item.unit_price))}</td>
+              <td>{money(Number(item.subtotal))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table> : <table>
         <tbody>
           {items.map((item, index) => (
             <tr key={index}>
@@ -66,7 +82,7 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
       <dl className="receipt-totals">
         {sale.subtotal_amount != null && Number(sale.subtotal_amount) !== Number(sale.total_amount) && <div><dt>المجموع</dt><dd>{money(sale.subtotal_amount)}</dd></div>}
         {Number(sale.tax_amount || 0) > 0 && <div><dt>الضريبة</dt><dd>{money(sale.tax_amount)}</dd></div>}
