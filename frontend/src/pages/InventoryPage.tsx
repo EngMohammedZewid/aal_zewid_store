@@ -5,6 +5,7 @@ import { Modal } from "../components/Modal";
 import { ProductImport } from "../components/ProductImport";
 import { SectionsManager } from "../components/SectionsManager";
 import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
+import { matchesProduct } from "../components/ProductPicker";
 import { money } from "../constants";
 
 export function InventoryPage() {
@@ -29,7 +30,6 @@ export function InventoryPage() {
   async function load() {
     const params = new URLSearchParams();
     if (lowOnly) params.set("low_stock", "true");
-    if (query.trim()) params.set("q", query.trim());
     const [nextProducts, nextCategories, nextSuppliers] = await Promise.all([
       api<Product[]>(`/api/products?${params.toString()}`),
       api<Category[]>("/api/categories"),
@@ -44,8 +44,13 @@ export function InventoryPage() {
   useEffect(() => { load(); }, [lowOnly]);
 
   const visible = useMemo(() => {
-    return products.filter((product) => !categoryId || String(product.category_id) === categoryId);
-  }, [products, categoryId]);
+    return products.filter((product) => (!categoryId || String(product.category_id) === categoryId) && matchesProduct(product, query));
+  }, [products, categoryId, query]);
+
+  // A product hidden by the filter must not stay selected for editing or deleting.
+  useEffect(() => {
+    setSelected((current) => (current && visible.some((product) => product.id === current.id) ? current : null));
+  }, [visible]);
 
   function openEditor(product: Product | "new") {
     setError("");
@@ -116,12 +121,11 @@ export function InventoryPage() {
       {error && <div className="error">{error}</div>}
       {notice && <div className="success" role="status">{notice}</div>}
       <div className="toolbar">
-        <input className="grow" placeholder="بحث بالاسم أو SKU أو التصنيف" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load(); }} />
+        <input className="grow" type="search" aria-label="بحث في المنتجات" placeholder="بحث بالاسم أو SKU أو التصنيف" value={query} onChange={(event) => setQuery(event.target.value)} />
         <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
           <option value="">كل التصنيفات</option>
           {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
         </select>
-        <button className="btn btn-muted" onClick={load}>بحث</button>
       </div>
       <section className="panel">
         <div className="table-wrap inventory-scroll">
@@ -136,6 +140,7 @@ export function InventoryPage() {
                   <td>{product.inventory_authority === "decimal" ? (product.on_hand_cost ?? "غير مهيأ") : money(product.cost_price)}</td><td>{money(product.selling_price)}</td><td>{product.is_service ? "خدمة" : product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td><td>{product.is_service ? "—" : product.reorder_level}</td>
                 </tr>
               ))}
+              {products.length > 0 && visible.length === 0 && <tr><td colSpan={9} className="muted">لا توجد منتجات تطابق البحث.</td></tr>}
             </tbody>
           </table>
         </div>

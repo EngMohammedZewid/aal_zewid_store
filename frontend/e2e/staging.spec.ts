@@ -40,6 +40,13 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await expect(page.getByRole("status")).toContainText("Staging Sheet");
   await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
 
+  const productSearch = page.getByRole("searchbox", { name: "بحث في المنتجات" });
+  await productSearch.fill("no such product");
+  await expect(page.getByText("لا توجد منتجات تطابق البحث.")).toBeVisible();
+  await productSearch.fill("sheet stag");
+  await expect(page.getByRole("cell", { name: "SH0001" })).toBeVisible();
+  await productSearch.fill("");
+
   await page.getByRole("cell", { name: "Staging Sheet" }).click();
   await page.getByRole("button", { name: "تعديل المحدد" }).click();
   const editModal = page.locator(".modal").filter({ hasText: "تعديل «Staging Sheet»" });
@@ -59,9 +66,11 @@ test("decimal staging covers inventory, purchasing, POS, returns, and reports", 
   await page.getByRole("button", { name: "إنشاء أمر شراء" }).click();
   const orderModal = page.locator(".modal").filter({ hasText: "أمر شراء جديد" });
   await orderModal.getByLabel("المورّد").selectOption({ label: "Staging Supplier" });
-  await orderModal.locator("select").nth(1).selectOption({ label: "Staging Sheet Revised" });
-  await expect(orderModal.locator("select").nth(2).locator("option")).toHaveCount(3);
-  await orderModal.locator("select").nth(2).selectOption({ index: 1 });
+  await orderModal.getByRole("combobox", { name: "المنتج" }).fill("revised");
+  await orderModal.getByRole("option", { name: "Staging Sheet Revised" }).click();
+  await expect(orderModal.getByRole("combobox", { name: "المنتج" })).toHaveValue("Staging Sheet Revised");
+  await expect(orderModal.getByLabel("وحدة الشراء").locator("option")).toHaveCount(3);
+  await orderModal.getByLabel("وحدة الشراء").selectOption({ index: 1 });
   await orderModal.getByPlaceholder("كمية الشراء").fill("4");
   await orderModal.getByPlaceholder("تكلفة وحدة الشراء").fill("5.00");
   await orderModal.getByRole("button", { name: "معاينة" }).click();
