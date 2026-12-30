@@ -18,11 +18,16 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  /* Stays in place at the height of the window while the page scrolls. */
+  position: sticky;
+  top: 0;
+  height: 100vh;
 }
 .logo { background: #0f172a; padding: 20px 16px; text-align: right; }
 .logo strong { display: block; font-size: 18px; }
 .logo span { color: #94a3b8; font-size: 13px; }
-.nav { padding: 12px 0; display: flex; flex-direction: column; gap: 2px; }
+.nav { padding: 12px 0; display: flex; flex-direction: column; gap: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.nav a { flex-shrink: 0; }
 .nav a, .nav button.linkish {
   display: block;
   width: 100%;
@@ -35,7 +40,7 @@ a { color: inherit; text-decoration: none; }
   font-size: 14px;
 }
 .nav a.active, .nav a:hover { background: #3b82f6; }
-.sidebar-footer { margin-top: auto; padding: 16px; }
+.sidebar-footer { margin-top: auto; padding: 16px; flex-shrink: 0; }
 .sidebar-footer p { margin: 4px 0; text-align: right; }
 .ok { color: #22c55e; }
 .danger-link { color: #f87171; background: transparent; border: 0; width: 100%; text-align: right; padding: 8px 0; font-size: 14px; }
@@ -125,9 +130,22 @@ textarea { width: 100%; min-height: 70px; }
 .status-open { color: #16a34a; }
 .status-closed { color: #d97706; }
 
-@media (max-width: 980px) {
+/* On a short window the links get closer, so signing out stays visible. */
+@media (max-height: 800px) and (min-width: 761px) {
+  .logo { padding: 10px 16px; }
+  .nav { padding: 6px 0; gap: 0; }
+  .nav a { padding: 7px 20px; }
+  .sidebar-footer { padding: 6px 16px 8px; }
+  .sidebar-footer p { margin: 2px 0; }
+  .sidebar-footer button { padding: 4px 0; }
+}
+
+@media (max-width: 760px) {
   .app-shell { flex-direction: column; }
-  .sidebar { width: 100%; }
+  .sidebar { width: 100%; position: static; height: auto; }
+}
+
+@media (max-width: 980px) {
   .cards, .pos-layout, .charts { grid-template-columns: 1fr; }
 }
 
