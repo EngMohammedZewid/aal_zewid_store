@@ -12,7 +12,7 @@ DEFAULTS = {
     "receipt_footer": "شكراً لزيارتكم",
     "receipt_paper": "80",
 }
-RECEIPT_PAPERS = ("58", "80", "A4")
+RECEIPT_PAPERS = ("58", "80", "A5", "A4")
 TEXT_LIMITS = {"store_name": 80, "store_phone": 40, "store_address": 160, "receipt_footer": 200}
 
 

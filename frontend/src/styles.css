@@ -286,6 +286,15 @@ input[readonly] { background: #f1f5f9; color: #475569; }
   .receipt small { display: block; font-size: 0.9em; }
   .receipt tr { break-inside: avoid; }
   .receipt-total { font-weight: 700; font-size: 1.3em; }
+  .receipt-A5 { font-size: 12px; }
+  .receipt-sheet dl:not(.receipt-totals) { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 24px; margin: 10px 0; padding-top: 8px; border-top: 1px solid #000; }
+  .receipt-sheet dl:not(.receipt-totals) div { justify-content: flex-start; }
+  .receipt-sheet dt::after { content: ":"; }
+  .receipt-sheet table { border: 0; }
+  .receipt-sheet th, .receipt-sheet td { padding: 4px 6px; border: 1px solid #000; background: none; color: #000; text-align: center; white-space: nowrap; }
+  .receipt-sheet td:last-child { text-align: center; }
+  .receipt-sheet th:nth-child(2), .receipt-sheet td:nth-child(2) { width: 100%; text-align: right; white-space: normal; }
+  .receipt-sheet .receipt-totals { width: 55%; margin: 10px auto 10px 0; padding: 0; border: 0; break-inside: avoid; }
 }
 
 .analytics-period { font-size: 1.05rem; margin: 4px 0 10px; }

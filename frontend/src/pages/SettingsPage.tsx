@@ -70,6 +70,7 @@ export function SettingsPage() {
             <select value={form.receipt_paper} onChange={(event) => set("receipt_paper", event.target.value as ShopSettings["receipt_paper"])}>
               <option value="80">إيصالات 80 مم</option>
               <option value="58">إيصالات 58 مم</option>
+              <option value="A5">A5 (نص ورقة A4)</option>
               <option value="A4">A4</option>
             </select>
           </label>
