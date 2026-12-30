@@ -340,11 +340,32 @@ export function SuppliersPage() {
       )}
       {categoriesOpen && <CategoriesManager categories={categories} onChanged={load} onClose={() => setCategoriesOpen(false)} />}
       {details && (
-        <Modal title={`أمر شراء #${details.po.id}`} onClose={() => setDetails(null)}>
-          <table>
-            <thead><tr><th>المنتج</th><th>كمية الشراء</th><th>معامل التحويل</th><th>الكمية الأساسية</th><th>تكلفة وحدة الشراء</th><th>تكلفة الوحدة الأساسية</th><th>مرتجع</th></tr></thead>
-            <tbody>{details.items.map((item) => <tr key={item.id}><td>[{item.sku}] {item.product_name}</td><td>{item.quantity_decimal ?? item.quantity}</td><td>{item.conversion_factor_decimal ?? "—"}</td><td>{item.base_quantity_decimal ?? "—"}</td><td>{item.unit_cost}</td><td>{item.base_unit_cost ?? "—"}</td><td>{mode?.decimal_posting && <><input value={returnQty[item.id] || ""} onChange={(event) => setReturnQty({ ...returnQty, [item.id]: event.target.value })} placeholder="كمية المرتجع" /><button className="btn btn-muted" onClick={() => returnPurchase(item)}>مرتجع</button></>}</td></tr>)}</tbody>
-          </table>
+        <Modal title={`أمر شراء #${details.po.id}`} onClose={() => setDetails(null)} wide>
+          <div className="table-wrap po-details" tabIndex={0} role="region" aria-label="أصناف أمر الشراء">
+            <table>
+              <thead><tr><th>المنتج</th><th>كمية الشراء</th><th>معامل التحويل</th><th>الكمية الأساسية</th><th>تكلفة وحدة الشراء</th><th>تكلفة الوحدة الأساسية</th>{mode?.decimal_posting && <th>مرتجع</th>}</tr></thead>
+              <tbody>
+                {details.items.map((item) => (
+                  <tr key={item.id}>
+                    <td>[{item.sku}] {item.product_name}</td>
+                    <td>{plain(String(item.quantity_decimal ?? item.quantity))}</td>
+                    <td>{plain(item.conversion_factor_decimal ?? "—")}</td>
+                    <td>{plain(item.base_quantity_decimal ?? "—")}</td>
+                    <td>{item.unit_cost}</td>
+                    <td>{plain(item.base_unit_cost ?? "—")}</td>
+                    {mode?.decimal_posting && (
+                      <td>
+                        <div className="po-return">
+                          <input value={returnQty[item.id] || ""} onChange={(event) => setReturnQty({ ...returnQty, [item.id]: event.target.value })} placeholder="كمية المرتجع" />
+                          <button className="btn btn-muted" onClick={() => returnPurchase(item)}>مرتجع</button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Modal>
       )}
     </div>
