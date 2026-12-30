@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
+import { ExcelImport } from "../components/ExcelImport";
 import { Modal } from "../components/Modal";
 import { OperationMode, ProductEditor, ProductRecord as Product } from "../components/ProductEditor";
 import { ProductPicker } from "../components/ProductPicker";
@@ -35,6 +36,7 @@ export function SuppliersPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const stocked = useMemo(() => products.filter((product) => !product.is_service), [products]);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [supplierId, setSupplierId] = useState("");
   const [productId, setProductId] = useState("");
@@ -245,7 +247,7 @@ export function SuppliersPage() {
       </div>
       {tab === "suppliers" ? (
         <section className="panel">
-          <div className="page-head"><h2>الشركات والمورّدون</h2><button className="btn btn-primary" onClick={() => setAdding(true)}>+ إضافة مورّد جديد</button></div>
+          <div className="page-head"><h2>الشركات والمورّدون</h2><div className="actions"><button className="btn btn-primary" onClick={() => setAdding(true)}>+ إضافة مورّد جديد</button><button className="btn btn-green" onClick={() => { setError(""); setNotice(""); setImporting(true); }}>📊 استيراد من Excel</button></div></div>
           <table>
             <thead><tr><th>الرقم</th><th>الاسم</th><th>المسؤول</th><th>الهاتف</th><th>البريد</th><th>العنوان</th></tr></thead>
             <tbody>{suppliers.map((supplier) => <tr key={supplier.id}><td>{supplier.id}</td><td>{supplier.name}</td><td>{supplier.contact_person || "—"}</td><td>{supplier.phone || "—"}</td><td>{supplier.email || "—"}</td><td>{supplier.address || "—"}</td></tr>)}</tbody>
@@ -270,6 +272,13 @@ export function SuppliersPage() {
             </tbody>
           </table>
         </section>
+      )}
+      {importing && (
+        <ExcelImport
+          kind="suppliers"
+          onClose={() => setImporting(false)}
+          onSaved={async (message) => { setImporting(false); setNotice(message); await load(); }}
+        />
       )}
       {adding && (
         <Modal title="إضافة مورّد" onClose={() => setAdding(false)}>
