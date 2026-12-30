@@ -2,6 +2,9 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { purchaseQuantityError } from "../decimalPolicy";
 import { Modal } from "../components/Modal";
+import { CashMovementDialog, CloseSessionDialog, OpenSessionDialog } from "../components/SessionDialogs";
+import { differenceText, SessionReport } from "../components/SessionReport";
+import { useAuth } from "../auth";
 import { PrintReceipt, ReceiptItem, ReceiptSale } from "../components/Receipt";
 import { useSettings } from "../settings";
 import {
@@ -42,23 +45,8 @@ type CartLine = {
   unit_price: number;
   price_text: string;
 };
-type Session = { id: number; opened_at: string; opening_balance: number; status: string; opening_notes?: string | null };
-type Summary = {
-  expected_cash_balance: number;
-  cash_sales: number;
-  cash_returns: number;
-  cash_expenses: number;
-  total_sales: number;
-  total_returns: number;
-  total_expenses: number;
-  sales_count: number;
-  returns_count: number;
-  expenses_count: number;
-  opening_balance: number;
-  status: string;
-  difference?: number | null;
-  actual_closing_balance?: number | null;
-};
+type Session = { id: number; opened_at: string; opening_balance: number; status: string };
+type SessionRow = { id: number; opened_at: string; closed_at: string | null; status: string; opened_by: string | null; closed_by: string | null; sales_count: number; total_sales: number; balance_difference: number | null };
 type Returnable = {
   id: number;
   product_name: string;
@@ -95,7 +83,6 @@ export function PosPage() {
   const [discount, setDiscount] = useState("0");
   const [payment, setPayment] = useState(PAYMENT_METHODS[0]);
   const [session, setSession] = useState<Session | null>(null);
-  const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -108,8 +95,11 @@ export function PosPage() {
   const [returnModal, setReturnModal] = useState(false);
   const [historyModal, setHistoryModal] = useState(false);
   const [customerModal, setCustomerModal] = useState(false);
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [report, setReport] = useState<Summary | null>(null);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [reportId, setReportId] = useState<number | null>(null);
+  const [movementModal, setMovementModal] = useState(false);
+  const { user } = useAuth();
+  const manager = user?.role === "manager";
   const [mode, setMode] = useState<OperationMode | null>(null);
   const [cartPreview, setCartPreview] = useState<{ tax_decimal: string; total_decimal: string; stock: Array<{ product_id: number; deduction_decimal: string; remaining_decimal: string }> } | null>(null);
   const { settings, reload: reloadSettings } = useSettings();
@@ -119,9 +109,8 @@ export function PosPage() {
   const canSell = Boolean((mode?.legacy_stock_writes || mode?.decimal_posting) && settings);
 
   async function loadSession() {
-    const payload = await api<{ session: Session | null; summary: Summary | null }>("/api/pos/session");
+    const payload = await api<{ session: Session | null }>("/api/pos/session");
     setSession(payload.session);
-    setSummary(payload.summary);
   }
 
   async function loadCatalog() {
@@ -310,27 +299,12 @@ export function PosPage() {
     }
   }
 
-  async function openSession(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
+  async function showHistory() {
     try {
-      await api("/api/pos/session", { method: "POST", body: JSON.stringify({ opening_balance: Number(form.get("opening_balance")), notes: form.get("notes") }) });
-      setOpenModal(false);
-      await loadSession();
+      setSessions(await api<SessionRow[]>("/api/pos/sessions"));
+      setHistoryModal(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "تعذر فتح الجلسة");
-    }
-  }
-
-  async function closeSession(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try {
-      await api("/api/pos/session/close", { method: "POST", body: JSON.stringify({ actual_balance: Number(form.get("actual_balance")), notes: form.get("notes") }) });
-      setCloseModal(false);
-      await loadSession();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "تعذر إغلاق الجلسة");
+      setError(err instanceof ApiError ? err.message : "تعذر تحميل سجل الجلسات");
     }
   }
 
@@ -348,14 +322,16 @@ export function PosPage() {
       <section className="panel session-bar">
         <div>
           <strong>{session ? `جلسة #${session.id}` : "لا توجد جلسة كاشير مفتوحة"}</strong>
-          {session && <p className="hint">فُتحت {session.opened_at} — افتتاحي {money(session.opening_balance)} — النقدي المتوقع {money(summary?.expected_cash_balance || 0)}</p>}
+          {session && <p className="hint">فُتحت {session.opened_at} — افتتاحي {money(session.opening_balance)}</p>}
         </div>
         <div className="actions">
           <button className="btn btn-green" onClick={() => setOpenModal(true)} disabled={Boolean(session)}>فتح جلسة</button>
           <button className="btn btn-danger" onClick={() => setCloseModal(true)} disabled={!session}>إغلاق الجلسة</button>
           <button className="btn btn-muted" onClick={() => setExpenseModal(true)} disabled={!session}>مصروف</button>
           <button className="btn btn-muted" onClick={() => setReturnModal(true)} disabled={!session}>استرجاع</button>
-          <button className="btn btn-muted" onClick={async () => { setSessions(await api<Session[]>("/api/pos/sessions")); setHistoryModal(true); }}>سجل الجلسات</button>
+          <button className="btn btn-muted" onClick={() => setMovementModal(true)} disabled={!session}>سحب / إيداع</button>
+          {manager && <button className="btn btn-muted" onClick={() => session && setReportId(session.id)} disabled={!session}>تقرير الجلسة</button>}
+          {manager && <button className="btn btn-muted" onClick={showHistory}>سجل الجلسات</button>}
         </div>
       </section>
       <div className="pos-layout">
@@ -433,52 +409,35 @@ export function PosPage() {
         </section>
       </div>
 
-      {openModal && (
-        <Modal title="فتح جلسة الكاشير" onClose={() => setOpenModal(false)}>
-          <form className="form-grid" onSubmit={openSession}>
-            <label>الرصيد الافتتاحي<input name="opening_balance" type="number" step="0.01" required /></label>
-            <label>ملاحظات<textarea name="notes" /></label>
-            <button className="btn btn-green" type="submit">فتح</button>
-          </form>
-        </Modal>
-      )}
-      {closeModal && summary && (
-        <Modal title="إغلاق جلسة الكاشير" onClose={() => setCloseModal(false)}>
-          <p>المتوقع = الافتتاحي {money(summary.opening_balance)} + مبيعات نقدية {money(summary.cash_sales)} - مرتجعات نقدية {money(summary.cash_returns)} - مصروفات نقدية {money(summary.cash_expenses)}</p>
-          <p><strong>الرصيد المتوقع: {money(summary.expected_cash_balance)}</strong></p>
-          <form className="form-grid" onSubmit={closeSession}>
-            <label>الرصيد الفعلي في الدرج<input name="actual_balance" type="number" step="0.01" required /></label>
-            <label>ملاحظات<textarea name="notes" /></label>
-            <button className="btn btn-danger" type="submit">إغلاق الجلسة</button>
-          </form>
-        </Modal>
-      )}
+      {openModal && <OpenSessionDialog onClose={() => setOpenModal(false)} onOpened={() => { setOpenModal(false); setError(""); loadSession(); }} />}
+      {closeModal && session && <CloseSessionDialog onClose={() => setCloseModal(false)} onClosed={() => { setCloseModal(false); setError(""); setReportId(session.id); loadSession(); }} />}
+      {movementModal && <CashMovementDialog onClose={() => setMovementModal(false)} />}
       {expenseModal && session && <ExpenseDialog sessionId={session.id} onClose={() => { setExpenseModal(false); loadSession(); }} onError={setError} />}
       {returnModal && <ReturnDialog onClose={() => { setReturnModal(false); loadSession(); loadCatalog(); }} onError={setError} onDone={(message) => { setLastSaleId(null); setNotice(message); }} />}
       {customerModal && <NewCustomer onClose={() => setCustomerModal(false)} onCreated={async (id) => { await loadCatalog(); setCustomerId(String(id)); setCustomerModal(false); }} />}
       {historyModal && (
-        <Modal title="سجل جلسات الكاشير" onClose={() => { setHistoryModal(false); setReport(null); }}>
-          {report ? (
-            <div>
-              <p>الحالة: {report.status} — المبيعات {money(report.total_sales)} — المرتجعات {money(report.total_returns)} — المصروفات {money(report.total_expenses)}</p>
-              <p>النقدي المتوقع {money(report.expected_cash_balance)} — الفعلي {report.actual_closing_balance == null ? "—" : money(report.actual_closing_balance)} — الفرق {report.difference == null ? "—" : money(report.difference)}</p>
-              <button className="btn btn-muted" onClick={() => setReport(null)}>رجوع</button>
-            </div>
-          ) : (
+        <Modal title="سجل جلسات الكاشير" onClose={() => setHistoryModal(false)} wide>
+          <div className="table-wrap">
             <table>
-              <thead><tr><th>الرقم</th><th>الفتح</th><th>الحالة</th><th></th></tr></thead>
+              <thead><tr><th>الرقم</th><th>الفتح</th><th>القفل</th><th>الفواتير</th><th>المبيعات</th><th>الدرج</th><th></th></tr></thead>
               <tbody>
                 {sessions.map((item) => (
                   <tr key={item.id}>
-                    <td>{item.id}</td><td>{item.opened_at}</td><td>{item.status}</td>
-                    <td><button className="btn btn-muted" onClick={async () => setReport(await api<Summary>(`/api/pos/sessions/${item.id}/summary`))}>التقرير</button></td>
+                    <td>{item.id}</td>
+                    <td><bdi>{item.opened_at.slice(0, 16)}</bdi><br />{item.opened_by || "—"}</td>
+                    <td>{item.closed_at ? <><bdi>{item.closed_at.slice(0, 16)}</bdi><br />{item.closed_by || "—"}</> : "مفتوحة"}</td>
+                    <td>{item.sales_count}</td>
+                    <td>{money(item.total_sales)}</td>
+                    <td className={item.balance_difference ? "import-error" : undefined}>{item.status === "CLOSED" ? differenceText(item.balance_difference || 0) : "—"}</td>
+                    <td><button className="btn btn-muted" onClick={() => setReportId(item.id)}>التقرير</button></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          )}
+          </div>
         </Modal>
       )}
+      {reportId !== null && <SessionReport key={reportId} sessionId={reportId} onClose={() => setReportId(null)} />}
     </div>
   );
 }
@@ -494,7 +453,8 @@ function ExpenseDialog({ sessionId, onClose, onError }: { sessionId: number; onC
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const element = event.currentTarget;
+    const form = new FormData(element);
     try {
       await api("/api/pos/expenses", {
         method: "POST",
@@ -507,8 +467,8 @@ function ExpenseDialog({ sessionId, onClose, onError }: { sessionId: number; onC
           notes: form.get("notes"),
         }),
       });
+      element.reset();
       await load();
-      event.currentTarget.reset();
     } catch (err) {
       onError(err instanceof ApiError ? err.message : "تعذر تسجيل المصروف");
     }

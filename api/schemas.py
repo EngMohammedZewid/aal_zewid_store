@@ -139,11 +139,18 @@ class StockIn(BaseModel):
 class OpenSessionIn(BaseModel):
     opening_balance: float
     notes: Optional[str] = None
+    confirmed: bool = False
 
 
 class CloseSessionIn(BaseModel):
     actual_balance: float
     notes: Optional[str] = None
+
+
+class CashMovementIn(BaseModel):
+    kind: str
+    amount: float
+    reason: str
 
 
 class SaleItemIn(BaseModel):

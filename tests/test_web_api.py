@@ -141,6 +141,9 @@ class WebApiTestCase(unittest.TestCase):
         )
         self.assertEqual(expense.status_code, 200, expense.text)
 
+        # Only the manager sees what the drawer should hold.
+        self.assertIsNone(self.client.get("/api/pos/session").json()["summary"])
+        self.login("manager", "manager123")
         summary = self.client.get("/api/pos/session").json()["summary"]
         self.assertAlmostEqual(summary["cash_sales"], total, places=2)
         self.assertGreater(summary["cash_returns"], 0)

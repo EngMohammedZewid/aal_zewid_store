@@ -10,7 +10,11 @@ router = APIRouter(prefix="/api", tags=["dashboard"])
 
 @router.get("/dashboard/summary")
 def dashboard_summary(user=Depends(get_current_user)):
-    return get_dashboard_summary(db_path=get_db_path())
+    summary = get_dashboard_summary(db_path=get_db_path())
+    if user["role"] != "manager":
+        # The expected drawer would give away the count at closing.
+        summary["current_session_expected_cash"] = summary["net_cash_movement_today"] = None
+    return summary
 
 
 @router.get("/sales")

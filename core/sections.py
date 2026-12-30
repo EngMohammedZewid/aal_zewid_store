@@ -113,13 +113,15 @@ def set_category_section(category_id, section_id, db_path):
         connection.close()
 
 
-def sale_lines(cursor, bounds=None):
+def sale_lines(cursor, bounds=None, session_id=None):
     """Sold and returned lines without tax and after discount. Returned lines are negative.
 
     Sales count on their sale date and returns on their return date, exactly as
-    in ``get_financial_overview``, so the lines add up to the same totals.
+    in ``get_financial_overview``, so the lines add up to the same totals. ``session_id`` limits both to one
+    cashier session instead of a period.
     """
-    where, params = period_sql("s.sale_date", bounds)
+    by_session = session_id is not None
+    where, params = ("s.session_id=?", [session_id]) if by_session else period_sql("s.sale_date", bounds)
     cursor.execute(
         f"""
         SELECT si.id, si.sale_id, si.product_id, si.subtotal, s.discount, p.category_id, {_LEGACY_LINE_BASE_SQL} AS base,
@@ -139,7 +141,7 @@ def sale_lines(cursor, bounds=None):
     for items in sales.values():
         shares = _allocate_header_amounts(items, 0, items[0]["discount"] or 0)
         lines += [_line(row, row["base"], row["subtotal"] - shares[row["id"]]["discount_total"], row["cogs"]) for row in items]
-    where, params = period_sql("sr.return_date", bounds)
+    where, params = ("sr.session_id=?", [session_id]) if by_session else period_sql("sr.return_date", bounds)
     cursor.execute(
         f"""
         SELECT sri.product_id, sri.subtotal - sri.discount_amount AS revenue, 1.0 * sri.quantity / si.quantity AS part, p.category_id,
