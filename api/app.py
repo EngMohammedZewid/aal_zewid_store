@@ -11,9 +11,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.deps import get_db_path
-from api.routers import analytics, auth, catalog, configuration, customers, dashboard, operations, pos, suppliers, users
+from api.routers import analytics, auth, catalog, configuration, customers, dashboard, operations, pos, settings, suppliers, users
 from api.security import allowed_origins, api_docs_enabled, assert_production_cookie_policy, origin_allowed
 from core.auth import COOKIE_NAME, get_user_by_token, production_mode, seed_default_users
+from core.backup import BackupSchedule, backup_directory
 from core.db import get_connection, init_db
 
 _shutdown_callback = None
@@ -74,9 +75,12 @@ def create_app():
         db_path = get_db_path()
         init_db(db_path)
         seed_default_users(db_path)
+        backups = BackupSchedule(db_path).start() if backup_directory(db_path) else None
         try:
             yield
         finally:
+            if backups is not None:
+                backups.stop()
             if os.environ.get("STORE_RUNTIME") == "local-production":
                 try:
                     connection = get_connection(db_path)
@@ -119,6 +123,7 @@ def create_app():
     app.include_router(pos.router)
     app.include_router(analytics.router)
     app.include_router(users.router)
+    app.include_router(settings.router)
 
     @app.get("/api/health", include_in_schema=False)
     def health():

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { money } from "../constants";
+import { useSettings } from "../settings";
 import { Modal } from "./Modal";
+import { PrintReceipt } from "./Receipt";
 
 type InvoiceSale = {
   id: number;
@@ -54,6 +56,8 @@ function amount(value: number | string | null | undefined) {
 export function InvoiceDetails({ saleId, onClose }: { saleId: number; onClose: () => void }) {
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [error, setError] = useState("");
+  const [printing, setPrinting] = useState(false);
+  const { settings } = useSettings();
 
   useEffect(() => {
     let active = true;
@@ -73,7 +77,7 @@ export function InvoiceDetails({ saleId, onClose }: { saleId: number; onClose: (
       {error && <div className="error" role="alert">{error}</div>}
       {!detail && !error && <p className="muted">جارٍ التحميل…</p>}
       {sale && (
-        <div className="invoice-print">
+        <div>
           <dl className="invoice-meta">
             <div><dt>التاريخ</dt><dd>{sale.sale_date}</dd></div>
             <div><dt>العميل</dt><dd>{sale.customer_name || "عميل عام (نقدي)"}</dd></div>
@@ -138,9 +142,10 @@ export function InvoiceDetails({ saleId, onClose }: { saleId: number; onClose: (
       )}
       {sale && (
         <div className="actions invoice-actions">
-          <button className="btn btn-muted" type="button" onClick={() => window.print()}>🖨️ طباعة</button>
+          <button className="btn btn-muted" type="button" disabled={!settings || printing} onClick={() => setPrinting(true)}>🖨️ طباعة</button>
         </div>
       )}
+      {printing && detail && settings && <PrintReceipt sale={detail.sale} items={detail.items} settings={settings} onDone={() => setPrinting(false)} />}
     </Modal>
   );
 }

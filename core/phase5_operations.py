@@ -147,7 +147,7 @@ def preview_decimal_cart(lines, discount, db_path):
     if not status["decimal_posting"]:
         return False, "معاينة البيع الكسري متاحة فقط بعد اعتماد الرصيد العشري وتوافق المؤشرات."
     from core.db import get_connection
-    from core.phase4_sales import allocate_currency, invoice_tax, quote_sale_line
+    from core.phase4_sales import allocate_currency, invoice_tax, quote_sale_line, shop_tax_rate
 
     connection = get_connection(db_path)
     try:
@@ -165,7 +165,7 @@ def preview_decimal_cart(lines, discount, db_path):
             return False, "الخصم غير صالح."
         if discount_value < 0 or discount_value > subtotal:
             return False, "الخصم أكبر من قيمة الفاتورة."
-        tax = invoice_tax(subtotal)
+        tax = invoice_tax(subtotal, shop_tax_rate(cursor))
         weights = [line["subtotal"] for line in quoted_lines]
         discount_shares = allocate_currency(weights, discount_value)
         tax_shares = allocate_currency(weights, tax)

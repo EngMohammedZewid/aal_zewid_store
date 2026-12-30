@@ -2,6 +2,8 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { purchaseQuantityError } from "../decimalPolicy";
 import { Modal } from "../components/Modal";
+import { PrintReceipt, ReceiptItem, ReceiptSale } from "../components/Receipt";
+import { useSettings } from "../settings";
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_PAYMENT_METHODS,
@@ -109,8 +111,11 @@ export function PosPage() {
   const [report, setReport] = useState<Summary | null>(null);
   const [mode, setMode] = useState<OperationMode | null>(null);
   const [cartPreview, setCartPreview] = useState<{ tax_decimal: string; total_decimal: string; stock: Array<{ product_id: number; deduction_decimal: string; remaining_decimal: string }> } | null>(null);
+  const { settings, reload: reloadSettings } = useSettings();
+  const [lastSaleId, setLastSaleId] = useState<number | null>(null);
+  const [receipt, setReceipt] = useState<{ sale: ReceiptSale; items: ReceiptItem[] } | null>(null);
   const decimalPosting = Boolean(mode?.decimal_posting);
-  const canSell = Boolean(mode?.legacy_stock_writes || mode?.decimal_posting);
+  const canSell = Boolean((mode?.legacy_stock_writes || mode?.decimal_posting) && settings);
 
   async function loadSession() {
     const payload = await api<{ session: Session | null; summary: Summary | null }>("/api/pos/session");
@@ -148,7 +153,7 @@ export function PosPage() {
 
   const subtotal = roundMoney(cart.reduce((sum, line) => sum + line.quantity * line.unit_price, 0));
   const discountValue = roundMoney(Number(discount || 0));
-  const tax = taxOf(subtotal);
+  const tax = settings ? taxOf(subtotal, settings.tax_percent) : 0;
   const total = roundMoney(subtotal + tax - discountValue);
 
   async function chooseProduct(product: Product) {
@@ -244,6 +249,11 @@ export function PosPage() {
   async function checkout() {
     setError("");
     setNotice("");
+    setLastSaleId(null);
+    if (!settings) {
+      setError("تعذر تحميل نسبة الضريبة. حدّث الصفحة.");
+      return;
+    }
     if (!canSell) {
       setError(mode?.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. لا يمكن البيع حتى يكتمل التحويل." : "البيع العشري غير متاح حتى تتوافق حالة التحويل مع مؤشرات التشغيل.");
       return;
@@ -277,6 +287,7 @@ export function PosPage() {
       const saleId = "sale_id" in result ? result.sale_id : result.id;
       const postedTotal = "total_decimal" in result ? result.total_decimal : money(total);
       setNotice(`تم إصدار الفاتورة رقم #${saleId} بمبلغ ${postedTotal}`);
+      setLastSaleId(saleId);
       setCart([]);
       setCartPreview(null);
       setDiscount("0");
@@ -284,6 +295,17 @@ export function PosPage() {
       await loadCatalog();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "تعذر إتمام البيع");
+      reloadSettings().catch(() => undefined);
+    }
+  }
+
+  async function printLastSale() {
+    if (lastSaleId === null) return;
+    try {
+      await reloadSettings();
+      setReceipt(await api<{ sale: ReceiptSale; items: ReceiptItem[] }>(`/api/sales/${lastSaleId}`));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "تعذر تحميل الفاتورة للطباعة");
     }
   }
 
@@ -315,7 +337,13 @@ export function PosPage() {
     <div>
       <div className="page-head"><h1>نقطة البيع</h1></div>
       {error && <div className="error">{error}</div>}
-      {notice && <div className="note">{notice}</div>}
+      {notice && (
+        <div className="note sale-notice">
+          <span>{notice}</span>
+          {lastSaleId !== null && <button className="btn btn-primary btn-small" disabled={receipt !== null} onClick={printLastSale}>🖨️ طباعة الفاتورة #{lastSaleId}</button>}
+        </div>
+      )}
+      {receipt && settings && <PrintReceipt sale={receipt.sale} items={receipt.items} settings={settings} onDone={() => setReceipt(null)} />}
       <section className="panel session-bar">
         <div>
           <strong>{session ? `جلسة #${session.id}` : "لا توجد جلسة كاشير مفتوحة"}</strong>
@@ -359,7 +387,7 @@ export function PosPage() {
           </table>
           <div className="totals">
             <div><span>المجموع الفرعي</span><strong>{money(subtotal)}</strong></div>
-            <div><span>الضريبة 8%</span><strong>{money(tax)}</strong></div>
+            {settings && Number(settings.tax_percent) > 0 && <div><span>الضريبة {settings.tax_percent}%</span><strong>{money(tax)}</strong></div>}
             <label>خصم إضافي<input type="number" step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} /></label>
             <div className="final"><span>الإجمالي</span><span>{decimalPosting && cartPreview ? cartPreview.total_decimal : money(total)}</span></div>
             {cartPreview && <p className="note">معاينة الخادم: الضريبة {cartPreview.tax_decimal} — الإجمالي {cartPreview.total_decimal} — الخصم من المخزون {cartPreview.stock.map((line) => line.deduction_decimal).join("، ")}</p>}
@@ -371,7 +399,7 @@ export function PosPage() {
           </label>
           {decimalPosting && <button className="btn btn-muted" style={{ marginTop: 12, width: "100%" }} disabled={!session || cart.length === 0} onClick={previewCart}>معاينة الضريبة والخصم والمخزون</button>}
           <button className="btn btn-green" style={{ marginTop: 12, width: "100%" }} disabled={!session || !canSell || cart.length === 0} onClick={checkout}>تأكيد العملية</button>
-          {!canSell && mode && <p className="note">{mode.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. البيع متوقف حتى اعتماد الرصيد العشري." : "البيع العشري غير متاح في هذا الوضع."}</p>}
+          {!canSell && mode && settings && <p className="note">{mode.state === "CUTOVER_FROZEN" ? "المخزون مجمّد. البيع متوقف حتى اعتماد الرصيد العشري." : "البيع العشري غير متاح في هذا الوضع."}</p>}
         </section>
         <section className="panel">
           <h2>الكتالوج</h2>
@@ -425,7 +453,7 @@ export function PosPage() {
         </Modal>
       )}
       {expenseModal && session && <ExpenseDialog sessionId={session.id} onClose={() => { setExpenseModal(false); loadSession(); }} onError={setError} />}
-      {returnModal && <ReturnDialog onClose={() => { setReturnModal(false); loadSession(); loadCatalog(); }} onError={setError} onDone={setNotice} />}
+      {returnModal && <ReturnDialog onClose={() => { setReturnModal(false); loadSession(); loadCatalog(); }} onError={setError} onDone={(message) => { setLastSaleId(null); setNotice(message); }} />}
       {customerModal && <NewCustomer onClose={() => setCustomerModal(false)} onCreated={async (id) => { await loadCatalog(); setCustomerId(String(id)); setCustomerModal(false); }} />}
       {historyModal && (
         <Modal title="سجل جلسات الكاشير" onClose={() => { setHistoryModal(false); setReport(null); }}>

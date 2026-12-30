@@ -2,10 +2,10 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from api.deps import get_current_user, get_db_path
-from api.schemas import LoginIn
+from api.deps import get_current_user, get_db_path, unwrap
+from api.schemas import LoginIn, PasswordChangeIn
 from api.security import cookie_secure
-from core.auth import COOKIE_NAME, SESSION_HOURS, authenticate, create_session, delete_session
+from core.auth import COOKIE_NAME, SESSION_HOURS, authenticate, create_session, delete_session, update_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -68,6 +68,24 @@ def login(body: LoginIn, request: Request, response: Response):
 def logout(request: Request, response: Response):
     delete_session(request.cookies.get(COOKIE_NAME), get_db_path())
     response.delete_cookie(COOKIE_NAME, **_cookie_kwargs())
+    return {"ok": True}
+
+
+@router.post("/password")
+def change_password(body: PasswordChangeIn, request: Request, response: Response, user=Depends(get_current_user)):
+    """Change your own password. Other devices are signed out; this one stays signed in."""
+    key = _throttle_key(request, user["username"])
+    if _throttled(key):
+        raise HTTPException(status_code=429, detail="تم إيقاف المحاولات مؤقتاً. حاول بعد قليل.")
+    if not authenticate(user["username"], body.current_password, get_db_path()):
+        _record_failure(key)
+        raise HTTPException(status_code=400, detail="كلمة المرور الحالية غير صحيحة.")
+    if not body.new_password:
+        raise HTTPException(status_code=400, detail="اكتب كلمة المرور الجديدة.")
+    unwrap(update_user(user["id"], get_db_path(), password=body.new_password))
+    _login_failures.pop(key, None)
+    token = create_session(user["id"], get_db_path())
+    response.set_cookie(key=COOKIE_NAME, value=token, max_age=SESSION_HOURS * 3600, **_cookie_kwargs())
     return {"ok": True}
 
 

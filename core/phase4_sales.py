@@ -230,9 +230,15 @@ def quote_sale_line(quantity, conversion_factor, unit_price, average_cost=None):
     }
 
 
-def invoice_tax(subtotal):
-    """Existing tax rule: 8 percent of the pre-discount subtotal, at currency precision."""
-    return quantize_currency(parse_money(subtotal) * TAX_RATE)
+def invoice_tax(subtotal, rate=TAX_RATE):
+    """Tax on the pre-discount subtotal, at currency precision."""
+    return quantize_currency(parse_money(subtotal) * rate)
+
+
+def shop_tax_rate(cursor):
+    from core.settings import read_settings, tax_rate
+
+    return tax_rate(read_settings(cursor))
 
 
 def allocate_currency(weights, total):
@@ -422,7 +428,7 @@ def post_fractional_sale(lines, discount, payment_method, posting_key, db_path, 
         if discount_value > subtotal:
             connection.rollback()
             return False, "الخصم أكبر من إجمالي الفاتورة."
-        tax = invoice_tax(subtotal)
+        tax = invoice_tax(subtotal, shop_tax_rate(cursor))
         weights = [quoted["subtotal"] for quoted in prepared]
         tax_shares = allocate_currency(weights, tax)
         discount_shares = allocate_currency(weights, discount_value)
