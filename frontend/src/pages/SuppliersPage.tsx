@@ -1,8 +1,9 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
 import { OperationMode, ProductEditor, ProductRecord as Product } from "../components/ProductEditor";
+import { ProductPicker } from "../components/ProductPicker";
 import { money, unitLabel } from "../constants";
 import { conversionFactorError, preferredPurchaseConversion, purchaseCostError, purchaseQuantityError } from "../decimalPolicy";
 
@@ -32,6 +33,7 @@ export function SuppliersPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [orders, setOrders] = useState<PO[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const stocked = useMemo(() => products.filter((product) => !product.is_service), [products]);
   const [adding, setAdding] = useState(false);
   const [creating, setCreating] = useState(false);
   const [supplierId, setSupplierId] = useState("");
@@ -293,12 +295,7 @@ export function SuppliersPage() {
               </select>
             </label>
             <div className="toolbar purchase-line">
-              <label>المنتج
-                <select value={productId} onChange={(event) => loadUnits(event.target.value)}>
-                  <option value="">اختر المنتج</option>
-                  {products.filter((product) => !product.is_service).map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
-                </select>
-              </label>
+              <ProductPicker label="المنتج" products={stocked} value={productId} onChange={loadUnits} />
               <button className="btn btn-green" type="button" onClick={() => setNewProductOpen(true)}>+ منتج جديد</button>
               <label>وحدة الشراء
                 <select value={purchaseUnitId} onChange={(event) => chooseUnit(event.target.value)}>

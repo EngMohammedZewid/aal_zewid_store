@@ -4,7 +4,8 @@ import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
 import { ProductImport } from "../components/ProductImport";
 import { SectionsManager } from "../components/SectionsManager";
-import { nameKey, OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
+import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
+import { matchesProduct } from "../components/ProductPicker";
 import { money } from "../constants";
 
 export function InventoryPage() {
@@ -43,12 +44,7 @@ export function InventoryPage() {
   useEffect(() => { load(); }, [lowOnly]);
 
   const visible = useMemo(() => {
-    const words = nameKey(query).split(" ");
-    return products.filter((product) => {
-      if (categoryId && String(product.category_id) !== categoryId) return false;
-      const text = nameKey(`${product.name} ${product.sku} ${product.category_name || ""}`);
-      return words.every((word) => text.includes(word));
-    });
+    return products.filter((product) => (!categoryId || String(product.category_id) === categoryId) && matchesProduct(product, query));
   }, [products, categoryId, query]);
 
   // A product hidden by the filter must not stay selected for editing or deleting.
