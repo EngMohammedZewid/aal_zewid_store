@@ -7,6 +7,7 @@ export const RETURN_REASONS = ["منتج تالف", "منتج غير مناسب"
 export const UNIT_OPTIONS = [
   { value: "Piece", label: "قطعة" },
   { value: "Pack", label: "باكو" },
+  { value: "Sleeve", label: "عمود" },
   { value: "Dozen", label: "دستة" },
   { value: "Box", label: "علبة" },
   { value: "Carton", label: "كرتونة" },

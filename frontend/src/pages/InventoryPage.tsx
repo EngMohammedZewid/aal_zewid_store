@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
+import { ProductImport } from "../components/ProductImport";
 import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
 import { money } from "../constants";
 
@@ -17,6 +18,7 @@ export function InventoryPage() {
   const [stockOpen, setStockOpen] = useState(false);
   const [stockQty, setStockQty] = useState("0");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [mode, setMode] = useState<OperationMode | null>(null);
@@ -103,6 +105,7 @@ export function InventoryPage() {
         <h1>المخزون والمنتجات</h1>
         <div className="actions">
           <button className="btn btn-primary" onClick={() => openEditor("new")}>+ إضافة منتج جديد</button>
+          {mode?.legacy_stock_writes && <button className="btn btn-green" onClick={() => { setNotice(""); setImportOpen(true); }}>📊 استيراد من Excel</button>}
           <button className="btn btn-dark" onClick={() => setCategoriesOpen(true)}>🏷️ إدارة التصنيفات</button>
           <button className="btn btn-muted" onClick={() => setLowOnly((value) => !value)}>{lowOnly ? "عرض كل المنتجات" : "⚠️ نواقص المخزون"}</button>
         </div>
@@ -161,6 +164,13 @@ export function InventoryPage() {
           {mode?.decimal_posting && <input placeholder="سبب التسوية" value={adjustReason} onChange={(event) => setAdjustReason(event.target.value)} />}
           <div className="actions" style={{ marginTop: 12 }}><button className="btn btn-primary" onClick={applyStock}>تطبيق</button></div>
         </Modal>
+      )}
+
+      {importOpen && (
+        <ProductImport
+          onClose={() => setImportOpen(false)}
+          onSaved={async (message) => { setImportOpen(false); setNotice(message); await load(); }}
+        />
       )}
 
       {categoriesOpen && (

@@ -258,6 +258,13 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 .settings-form h2 { margin: 0; }
 .sale-notice { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 
+.import-steps { display: grid; gap: 14px; }
+.import-rows { max-height: 45vh; overflow: auto; }
+.import-rows td { vertical-align: top; white-space: normal; }
+.import-rows td p { margin: 0 0 4px; }
+.import-error { color: #b91c1c; }
+.import-warning { color: #b45309; }
+
 /* The printed receipt is the only thing on paper, and is never shown on screen. */
 .receipt { display: none; }
 @media print {
