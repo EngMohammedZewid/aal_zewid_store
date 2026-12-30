@@ -61,8 +61,8 @@ powershell -ExecutionPolicy Bypass -File C:\ZewidStore\scripts\install-shop.ps1 
 ## طباعة الفواتير على A5
 
 1. حط ورق A5 في درج الطابعة أو الفتحة الجانبية، واختار مقاسه A5 من شاشة الطابعة نفسها.
-2. في Windows: **Settings ← Bluetooth & devices ← Printers & scanners ← الطابعة ← Printing preferences**، واختار A5 والطباعة على وش واحد. وخليها الطابعة الافتراضية.
-3. في البرنامج: **الإعدادات ← ورق الطابعة ← A5**، واكتب اسم المحل والعنوان والتليفون.
+2. في Windows: **Settings ← Bluetooth & devices ← Printers & scanners ← الطابعة ← Printing preferences**، واختار A5 والطباعة على وش واحد، ومصدر الورق (Bypass Tray لو بتطبع من الفتحة الجانبية). وخليها الطابعة الافتراضية.
+3. في البرنامج: **الإعدادات ← ورق الطابعة ← A5** (ده الأساسي لو ما غيّرتوش)، واكتب اسم المحل والعنوان والتليفون.
 4. اطبع فاتورة. في شاشة الطباعة اتأكد إن الطابعة صح، و**Paper size** = A5، و**Scale** = Default، وشيل علامة **Headers and footers**. المتصفح بيفتكر الاختيارات دي.
 
 ## النسخ الاحتياطي
