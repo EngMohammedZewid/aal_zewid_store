@@ -146,7 +146,8 @@ textarea { width: 100%; min-height: 70px; }
 }
 
 @media (max-width: 980px) {
-  .cards, .pos-layout, .charts { grid-template-columns: 1fr; }
+  .cards, .pos-layout, .charts { grid-template-columns: minmax(0, 1fr); }
+  .content .panel { overflow-x: auto; }
 }
 
 .success { background: #dcfce7; color: #166534; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; }
