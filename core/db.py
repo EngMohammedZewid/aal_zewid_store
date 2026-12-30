@@ -1441,71 +1441,77 @@ def _integrity_message(error):
     return "تعذر حفظ المنتج بسبب تعارض في البيانات."
 
 
+def insert_product(conn, cursor, blocked, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None, seed_units=True):
+    """Insert a product inside the caller's transaction. On failure the caller must roll back."""
+    fields, error = _validate_product_input(
+        cursor, None, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required=False
+    )
+    if error:
+        return False, error
+    unit_rows, error = _normalize_unit_rows(units)
+    if error:
+        return False, error
+    requested_stock = fields["stock_quantity"]
+    if blocked is not None and requested_stock != 0:
+        return blocked
+    base_name = str(base_unit_name or "").strip()
+    if blocked is not None and not base_name:
+        return False, "الوحدة الأساسية مطلوبة عند إنشاء منتج بعد بدء التحويل."
+    sku_text = fields["sku"]
+    if not sku_text:
+        from core.phase6_catalog import allocate_category_sku
+
+        sku_text, sku_error = allocate_category_sku(cursor, category_id)
+        if sku_error is not None:
+            return False, sku_error
+    cost, selling = fields["cost_price"], fields["selling_price"]
+    columns = "sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id"
+    values = [sku_text, fields["name"], category_id, cost, selling, requested_stock, fields["reorder_level"], supplier_id]
+    if _column_exists(cursor, "products", "inventory_origin"):
+        from core.decimals import quantity_to_storage
+        from core.phase5_operations import ORIGIN_LEGACY, ORIGIN_POST_CUTOVER
+
+        columns += ", inventory_origin"
+        if blocked is None:
+            values.append(ORIGIN_LEGACY)
+        else:
+            columns += ", stock_quantity_decimal"
+            values.extend([ORIGIN_POST_CUTOVER, quantity_to_storage(Decimal("0"))])
+    placeholders = ", ".join("?" for _ in values)
+    cursor.execute(
+        f"INSERT INTO products ({columns}) VALUES ({placeholders})",
+        values,
+    )
+    product_id = cursor.lastrowid
+    if seed_units:
+        _seed_default_product_units(cursor)
+    if blocked is not None:
+        unit_id = _get_or_create_unit(cursor, base_name)
+        cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS NULL", (unit_id, product_id))
+    base_is_default = not unit_rows or not any(row["is_default"] for row in unit_rows if row["unit_name"] != (base_name or "Piece"))
+    saved, unit_message = ensure_product_unit(product_id, base_name or "Piece", 1, cost_price=cost, selling_price=selling, is_default=base_is_default, db_path=db_path, existing_connection=conn)
+    if not saved:
+        return False, unit_message
+    unit_error = _save_unit_rows(cursor, conn, product_id, unit_rows, cost, selling, db_path)
+    if unit_error:
+        return False, unit_error
+    return True, {"message": "تمت إضافة المنتج.", "sku": sku_text, "id": product_id}
+
+
 def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
         blocked = _begin_legacy_stock_write(cursor, db_path)
-        fields, error = _validate_product_input(
-            cursor, None, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required=False
+        saved, payload = insert_product(
+            conn, cursor, blocked, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id,
+            db_path=db_path, base_unit_name=base_unit_name, units=units,
         )
-        if error:
-            conn.rollback()
-            return False, error
-        unit_rows, error = _normalize_unit_rows(units)
-        if error:
-            conn.rollback()
-            return False, error
-        requested_stock = fields["stock_quantity"]
-        if blocked is not None and requested_stock != 0:
-            conn.rollback()
-            return blocked
-        base_name = str(base_unit_name or "").strip()
-        if blocked is not None and not base_name:
-            conn.rollback()
-            return False, "الوحدة الأساسية مطلوبة عند إنشاء منتج بعد بدء التحويل."
-        sku_text = fields["sku"]
-        if not sku_text:
-            from core.phase6_catalog import allocate_category_sku
-
-            sku_text, sku_error = allocate_category_sku(cursor, category_id)
-            if sku_error is not None:
-                conn.rollback()
-                return False, sku_error
-        cost, selling = fields["cost_price"], fields["selling_price"]
-        columns = "sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id"
-        values = [sku_text, fields["name"], category_id, cost, selling, requested_stock, fields["reorder_level"], supplier_id]
-        if _column_exists(cursor, "products", "inventory_origin"):
-            from core.decimals import quantity_to_storage
-            from core.phase5_operations import ORIGIN_LEGACY, ORIGIN_POST_CUTOVER
-
-            columns += ", inventory_origin"
-            if blocked is None:
-                values.append(ORIGIN_LEGACY)
-            else:
-                columns += ", stock_quantity_decimal"
-                values.extend([ORIGIN_POST_CUTOVER, quantity_to_storage(Decimal("0"))])
-        placeholders = ", ".join("?" for _ in values)
-        cursor.execute(
-            f"INSERT INTO products ({columns}) VALUES ({placeholders})",
-            values,
-        )
-        product_id = cursor.lastrowid
-        _seed_default_product_units(cursor)
-        if blocked is not None:
-            unit_id = _get_or_create_unit(cursor, base_name)
-            cursor.execute("UPDATE products SET base_unit_id=? WHERE id=? AND base_unit_id IS NULL", (unit_id, product_id))
-        base_is_default = not unit_rows or not any(row["is_default"] for row in unit_rows if row["unit_name"] != (base_name or "Piece"))
-        saved, unit_message = ensure_product_unit(product_id, base_name or "Piece", 1, cost_price=cost, selling_price=selling, is_default=base_is_default, db_path=db_path, existing_connection=conn)
         if not saved:
             conn.rollback()
-            return False, unit_message
-        unit_error = _save_unit_rows(cursor, conn, product_id, unit_rows, cost, selling, db_path)
-        if unit_error:
-            conn.rollback()
-            return False, unit_error
+            return False, payload
         conn.commit()
-        return True, {"message": "تمت إضافة المنتج.", "sku": sku_text, "id": product_id}
+        return True, payload
     except sqlite3.IntegrityError as error:
         conn.rollback()
         return False, _integrity_message(error)
