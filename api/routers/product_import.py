@@ -8,7 +8,7 @@ router = APIRouter(prefix="/api/product-import", tags=["product-import"])
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-async def _file(request: Request):
+async def read_upload(request: Request):
     """Read the raw file body, stopping as soon as it is over the limit."""
     content = bytearray()
     async for chunk in request.stream():
@@ -30,11 +30,11 @@ def template(products: bool = False, user=Depends(require_manager)):
 
 @router.post("/preview")
 async def preview(request: Request, user=Depends(require_manager)):
-    content = await _file(request)
+    content = await read_upload(request)
     return unwrap(await run_in_threadpool(preview_import, content, get_db_path()))
 
 
 @router.post("/apply")
 async def apply(request: Request, digest: str, user=Depends(require_manager)):
-    content = await _file(request)
+    content = await read_upload(request)
     return unwrap(await run_in_threadpool(apply_import, content, digest, get_db_path()))

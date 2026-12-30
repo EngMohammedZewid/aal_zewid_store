@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { CategoriesManager, Category } from "../components/CategoriesManager";
 import { Modal } from "../components/Modal";
-import { ProductImport } from "../components/ProductImport";
+import { ExcelImport } from "../components/ExcelImport";
 import { SectionsManager } from "../components/SectionsManager";
 import { OperationMode, ProductEditor, ProductRecord as Product, SupplierOption as Supplier } from "../components/ProductEditor";
 import { matchesProduct } from "../components/ProductPicker";
@@ -175,7 +175,8 @@ export function InventoryPage() {
       )}
 
       {importOpen && (
-        <ProductImport
+        <ExcelImport
+          kind="products"
           onClose={() => setImportOpen(false)}
           onSaved={async (message) => { setImportOpen(false); setNotice(message); await load(); }}
         />

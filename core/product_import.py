@@ -131,24 +131,24 @@ def _load_shop(cursor):
         products.append({
             "id": row["id"],
             "sku": str(row["sku"]),
-            "name": _text(row["name"]),
+            "name": clean_text(row["name"]),
             "category_id": row["category_id"],
             "supplier_id": row["supplier_id"],
-            "category": _text(category["name"]) if category else "",
+            "category": clean_text(category["name"]) if category else "",
             "category_code": (category["code"] or "") if category else "",
-            "supplier": _text(supplier["name"]) if supplier else "",
+            "supplier": clean_text(supplier["name"]) if supplier else "",
             "cost": _number(row["cost_price"]),
             "price": _number(row["selling_price"]),
             "stock": _number(row["stock_quantity"]),
             "reorder": _number(row["reorder_level"]),
             "units": units.get(row["id"], {}),
-            "investor": _text(owner["name"]) if owner else "",
+            "investor": clean_text(owner["name"]) if owner else "",
             "is_service": bool(owner and owner["is_service"]),
         })
     return {"products": products, "categories": categories, "suppliers": suppliers, "investors": investors}
 
 
-def _text(value):
+def clean_text(value):
     return " ".join(str(value if value is not None else "").split())
 
 
@@ -156,7 +156,7 @@ def _number(value):
     """A Decimal for a readable number, otherwise the cleaned text for an error message."""
     if value is None or isinstance(value, bool):
         return None if value is None else str(value)
-    text = _text(value).translate(_DIGITS)
+    text = clean_text(value).translate(_DIGITS)
     if not text:
         return None
     if _THOUSANDS.fullmatch(text):
@@ -243,9 +243,9 @@ def build_workbook(db_path, include_products):
     lists = book.create_sheet(LIST_SHEET)
     lists.sheet_state = "hidden"
     names = {
-        "category": sorted({_text(row["name"]) for row in shop["categories"]} - {""}),
-        "supplier": sorted({_text(row["name"]) for row in shop["suppliers"]} - {""}),
-        "investor": sorted(_text(row["name"]) for row in shop["investors"]),
+        "category": sorted({clean_text(row["name"]) for row in shop["categories"]} - {""}),
+        "supplier": sorted({clean_text(row["name"]) for row in shop["suppliers"]} - {""}),
+        "investor": sorted(clean_text(row["name"]) for row in shop["investors"]),
         "unit": [label for name, label in UNIT_LABELS.items() if name != "Piece"],
     }
     for column, (kind, values) in enumerate(names.items(), start=1):
@@ -356,7 +356,7 @@ def _sheet_rows(sheet, formulas=None):
             elif isinstance(value, float) and value.is_integer():
                 value = str(int(value))
             else:
-                value = _text(value)
+                value = clean_text(value)
             if value not in (None, ""):
                 values[key] = value
         if values or errors:
@@ -366,7 +366,8 @@ def _sheet_rows(sheet, formulas=None):
     return columns, rows
 
 
-def read_file(content):
+def open_book(content):
+    """Open an uploaded workbook twice: with the saved values, and with the formulas."""
     if not content:
         raise ImportFileError("الملف فاضي.")
     if len(content) > MAX_BYTES:
@@ -375,11 +376,15 @@ def read_file(content):
         with zipfile.ZipFile(BytesIO(content)) as archive:
             if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED_BYTES:
                 raise ImportFileError("الملف أكبر من المسموح.")
-        values, formulas = _open(content, True), _open(content, False)
+        return _open(content, True), _open(content, False)
     except ImportFileError:
         raise
     except Exception as error:  # openpyxl raises many types for a damaged file
         raise ImportFileError("تعذر قراءة الملف. احفظه من Excel بصيغة xlsx وجرّب تاني.") from error
+
+
+def read_file(content):
+    values, formulas = open_book(content)
     name = DATA_SHEET if DATA_SHEET in values.sheetnames else values.sheetnames[0]
     sheet = values[name]
     if not hasattr(sheet, "iter_rows") or sheet.max_row < 1:
@@ -450,7 +455,7 @@ class _Planner:
         for product in shop["products"]:
             self.products.setdefault(product["sku"].casefold(), []).append(product)
         self.names = {category_name_key(product["name"]): product for product in shop["products"]}
-        self.categories = {category_name_key(row["name"]): row for row in shop["categories"] if _text(row["name"])}
+        self.categories = {category_name_key(row["name"]): row for row in shop["categories"] if clean_text(row["name"])}
         self.suppliers = {category_name_key(row["name"]): row for row in reversed(shop["suppliers"])}
         self.investors = {category_name_key(row["name"]): row for row in shop["investors"]}
         self.codes = {row["code"] for row in shop["categories"] if row["code"]}
@@ -506,7 +511,7 @@ class _Planner:
         if existing is not None:
             if code and normalize_category_code(code) != existing["code"]:
                 row["warnings"].append("رمز الفئة الموجودة ما بيتغيّرش من الملف.")
-            return {"id": existing["id"], "key": key, "name": _text(existing["name"])}
+            return {"id": existing["id"], "key": key, "name": clean_text(existing["name"])}
         if len(name) > CATEGORY_NAME_MAX_LENGTH:
             row["errors"].append(f"اسم الفئة أطول من {CATEGORY_NAME_MAX_LENGTH} حرفاً.")
             return None
@@ -752,7 +757,7 @@ def preview_import(content, db_path):
 # ---------------------------------------------------------------- saving
 
 
-def _back_up(db_path):
+def back_up(db_path):
     directory = backup_directory(db_path) or Path(db_path).resolve().parent / "backups"
     copy_database(db_path, directory / f"before_import_{datetime.now():%Y%m%d_%H%M%S_%f}.db")
     for old in sorted(directory.glob("before_import_*.db"))[:-KEEP_IMPORT_BACKUPS]:
@@ -762,7 +767,7 @@ def _back_up(db_path):
 def apply_import(content, digest, db_path):
     """Save the previewed changes, all or nothing."""
     try:
-        _back_up(db_path)
+        back_up(db_path)
     except Exception:
         return False, "تعذر أخذ نسخة احتياطية، فلم يتم حفظ أي تغييرات."
     connection = get_connection(db_path)
