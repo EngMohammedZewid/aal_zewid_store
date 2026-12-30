@@ -253,12 +253,32 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 @media (max-width: 760px) {
   .invoices-fields, .invoices-cards, .invoice-meta { grid-template-columns: 1fr; }
 }
+.sidebar-link { color: #cbd5e1; background: transparent; border: 0; width: 100%; text-align: right; padding: 8px 0; font-size: 14px; }
+.settings-form { max-width: 640px; margin-bottom: 16px; }
+.settings-form h2 { margin: 0; }
+.sale-notice { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* The printed receipt is the only thing on paper, and is never shown on screen. */
+.receipt { display: none; }
 @media print {
-  body * { visibility: hidden; }
-  .invoice-print, .invoice-print * { visibility: visible; }
-  .modal-backdrop { position: static; background: none; }
-  .modal { max-height: none; overflow: visible; box-shadow: none; }
-  .invoice-print { position: absolute; inset: 0 auto auto 0; width: 100%; }
+  body:has(> .receipt) > :not(.receipt) { display: none !important; }
+  body:has(> .receipt) { background: #fff; }
+  .receipt { display: block; margin: 0 auto; color: #000; font-size: 12px; line-height: 1.5; }
+  .receipt-58 { width: 48mm; font-size: 11px; }
+  .receipt-80 { width: 72mm; }
+  .receipt-A4 { font-size: 14px; }
+  .receipt header, .receipt footer { text-align: center; }
+  .receipt h1 { font-size: 1.5em; margin: 0; }
+  .receipt p { margin: 0; }
+  .receipt dl { margin: 6px 0; padding-top: 4px; border-top: 1px dashed #000; }
+  .receipt dl div { display: flex; justify-content: space-between; gap: 8px; }
+  .receipt dd { margin: 0; }
+  .receipt table { width: 100%; border-collapse: collapse; border-top: 1px dashed #000; }
+  .receipt td { padding: 3px 0; border: 0; color: #000; vertical-align: top; text-align: right; }
+  .receipt td:last-child { text-align: left; white-space: nowrap; }
+  .receipt small { display: block; font-size: 0.9em; }
+  .receipt tr { break-inside: avoid; }
+  .receipt-total { font-weight: 700; font-size: 1.3em; }
 }
 
 .analytics-period { font-size: 1.05rem; margin: 4px 0 10px; }

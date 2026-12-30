@@ -41,6 +41,14 @@ def _production_password_rejected(password):
     return password in (PUBLISHED_PASSWORDS | STAGING_FIXTURE_PASSWORDS)
 
 
+def password_error(password):
+    if len(password) < _minimum_password_length():
+        return f"كلمة المرور قصيرة جداً. أقل عدد {_minimum_password_length()} حرف."
+    if _production_password_rejected(password):
+        return "كلمة المرور دي معروفة ومنشورة. اختار واحدة تانية."
+    return None
+
+
 def _explicit_password(name):
     if name not in os.environ:
         return None
@@ -227,8 +235,9 @@ def create_user(username, password, role, db_path):
         return False, "الدور يجب أن يكون مديراً أو كاشير"
     if len(username) < 3:
         return False, "اسم المستخدم قصير جداً"
-    if len(password) < _minimum_password_length() or _production_password_rejected(password):
-        return False, "كلمة المرور قصيرة جداً"
+    rejected = password_error(password)
+    if rejected:
+        return False, rejected
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -258,8 +267,9 @@ def update_user(user_id, db_path, role=None, is_active=None, password=None):
         next_active = row["is_active"] if is_active is None else (1 if is_active else 0)
         if next_role not in {"manager", "cashier"}:
             return False, "الدور يجب أن يكون مديراً أو كاشير"
-        if password is not None and password != "" and (len(password) < _minimum_password_length() or _production_password_rejected(password)):
-            return False, "كلمة المرور قصيرة جداً"
+        rejected = password_error(password) if password else None
+        if rejected:
+            return False, rejected
         loses_manager = row["role"] == "manager" and row["is_active"] and (next_role != "manager" or not next_active)
         if loses_manager and _active_manager_count(cursor, exclude_user_id=user_id) == 0:
             return False, "يجب أن يبقى مدير نشط واحد على الأقل"

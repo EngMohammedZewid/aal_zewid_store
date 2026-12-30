@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -124,15 +125,30 @@ def _require_production_env():
     workers = os.environ.get("STORE_WORKERS", "1").strip()
     if workers != "1":
         raise RuntimeConfigError("STORE_WORKERS must be 1.")
+
+
+def _require_first_passwords(database):
+    """The two passwords only create the first accounts, so a database with users does not need them."""
     manager = os.environ.get("STORE_MANAGER_PASSWORD") or ""
     cashier = os.environ.get("STORE_CASHIER_PASSWORD") or ""
-    if not manager.strip() or not cashier.strip():
+    if manager.strip() and cashier.strip():
+        return
+    try:
+        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+        try:
+            has_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        has_users = False
+    if not has_users:
         raise RuntimeConfigError("STORE_MANAGER_PASSWORD and STORE_CASHIER_PASSWORD must be set.")
 
 
 def load_config():
     _require_production_env()
     database = _database_path(os.environ.get("STORE_DB_PATH", ""))
+    _require_first_passwords(database)
     frontend = _frontend_path(os.environ.get("STORE_FRONTEND_DIST", ""))
     log_path = _log_path(os.environ.get("STORE_LOG_PATH", ""))
     port = _port()

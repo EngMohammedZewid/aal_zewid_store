@@ -30,6 +30,7 @@ export function roundMoney(value: number) {
   return Number(value.toFixed(2));
 }
 
-export function taxOf(subtotal: number) {
-  return roundMoney(subtotal * 0.08);
+/** Rounds half up on whole piasters, the same way the server does. */
+export function taxOf(subtotal: number, percent: string) {
+  return Math.round((Math.round(subtotal * 100) * Math.round(Number(percent) * 100)) / 10000) / 100;
 }

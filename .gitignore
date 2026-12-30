@@ -16,3 +16,6 @@ __pycache__/
 # Generated reports and test output
 exports/
 frontend/test-results/
+
+# Shop install
+.venv/

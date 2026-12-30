@@ -286,6 +286,20 @@ class DecimalPurchaseReturnIn(BaseModel):
         return _require_decimal_text(value)
 
 
+class SettingsIn(BaseModel):
+    tax_percent: Optional[str] = None
+    store_name: Optional[str] = None
+    store_phone: Optional[str] = None
+    store_address: Optional[str] = None
+    receipt_footer: Optional[str] = None
+    receipt_paper: Optional[str] = None
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class UserIn(BaseModel):
     username: str
     password: str

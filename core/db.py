@@ -73,8 +73,8 @@ def classify_payment_method(payment_method):
     return PAYMENT_BUCKET_OTHER
 
 
-def calculate_tax(subtotal):
-    return round_amount(_to_decimal(subtotal) * TAX_RATE)
+def calculate_tax(subtotal, rate=TAX_RATE):
+    return round_amount(_to_decimal(subtotal) * rate)
 
 
 def calculate_loyalty_points(amount):
@@ -575,6 +575,16 @@ def _create_schema(cursor):
             role TEXT NOT NULL CHECK (role IN ('manager', 'cashier')),
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
         """
     )
@@ -1090,6 +1100,7 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         DROP TABLE IF EXISTS suppliers;
         DROP TABLE IF EXISTS categories;
         DROP TABLE IF EXISTS users;
+        DROP TABLE IF EXISTS app_settings;
         DROP TABLE IF EXISTS schema_migrations;
         """
     )

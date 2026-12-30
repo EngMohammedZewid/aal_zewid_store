@@ -22,6 +22,7 @@ from core.db import (
     record_sale_return,
     round_amount,
 )
+from core.settings import get_settings, tax_rate
 
 router = APIRouter(prefix="/api/pos", tags=["pos"])
 
@@ -154,12 +155,12 @@ def create_sale(body: SaleIn, user=Depends(get_current_user)):
     discount = round_amount(body.discount)
     if discount < 0:
         raise HTTPException(status_code=400, detail="الخصم غير صحيح")
-    tax = calculate_tax(subtotal)
+    tax = calculate_tax(subtotal, tax_rate(get_settings(get_db_path())))
     total = round_amount(subtotal + tax - discount)
     if total < 0:
         raise HTTPException(status_code=400, detail="الخصم أكبر من قيمة الفاتورة")
     if abs(round_amount(body.tax_amount) - tax) > 0.01 or abs(round_amount(body.total_amount) - total) > 0.01:
-        raise HTTPException(status_code=400, detail="الإجمالي لا يطابق الحساب")
+        raise HTTPException(status_code=400, detail="الإجمالي لا يطابق الحساب. لو نسبة الضريبة اتغيّرت حدّث الصفحة وأعد المحاولة.")
     return unwrap(
         record_sale(
             body.customer_id,
