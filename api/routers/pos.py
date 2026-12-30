@@ -1,27 +1,25 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.deps import get_current_user, get_db_path, unwrap, unwrap_posting
-from api.schemas import CloseSessionIn, DecimalCartPreviewIn, DecimalCustomerReturnIn, DecimalCustomerReturnPreviewIn, DecimalSaleIn, DecimalSalePreviewIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
+from api.deps import get_current_user, get_db_path, require_manager, unwrap, unwrap_posting
+from api.schemas import CashMovementIn, CloseSessionIn, DecimalCartPreviewIn, DecimalCustomerReturnIn, DecimalCustomerReturnPreviewIn, DecimalSaleIn, DecimalSalePreviewIn, ExpenseIn, OpenSessionIn, ReturnIn, SaleIn
 from core.db import (
     add_expense,
     calculate_session_summary,
     calculate_tax,
-    close_pos_session,
     delete_expense,
     get_active_pos_session,
     get_expense,
-    get_pos_sessions,
     get_product_units,
     get_return_details,
     get_returnable_sale_items,
     get_sale_for_return,
     get_session_expenses,
-    open_pos_session,
     preview_sale_return,
     record_sale,
     record_sale_return,
     round_amount,
 )
+from core.pos_sessions import add_cash_movement, count_and_close, get_cash_movements, list_sessions, open_session as open_drawer, session_report
 from core.settings import get_settings, tax_rate
 
 router = APIRouter(prefix="/api/pos", tags=["pos"])
@@ -72,36 +70,52 @@ def _priced_sale_lines(items):
 @router.get("/session")
 def active_session(user=Depends(get_current_user)):
     session = get_active_pos_session(db_path=get_db_path())
-    summary = calculate_session_summary(session["id"], db_path=get_db_path()) if session else None
+    # Cashiers count the drawer without knowing what it should hold.
+    summary = calculate_session_summary(session["id"], db_path=get_db_path()) if session and user["role"] == "manager" else None
     return {"session": session, "summary": summary}
 
 
 @router.post("/session")
 def open_session(body: OpenSessionIn, user=Depends(get_current_user)):
-    return unwrap(open_pos_session(body.opening_balance, body.notes, db_path=get_db_path(), opened_by_user_id=user["id"]))
+    return unwrap(open_drawer(body.opening_balance, body.notes, body.confirmed, get_db_path(), user_id=user["id"]))
 
 
 @router.post("/session/close")
 def close_session(body: CloseSessionIn, user=Depends(get_current_user)):
     session = _active_session_or_error()
-    return unwrap(
-        close_pos_session(
-            session["id"],
-            body.actual_balance,
-            body.notes,
-            db_path=get_db_path(),
-            closed_by_user_id=user["id"],
-        )
-    )
+    return unwrap(count_and_close(session["id"], body.actual_balance, body.notes, get_db_path(), user_id=user["id"]))
+
+
+@router.get("/session/movements")
+def cash_movements(user=Depends(get_current_user)):
+    return get_cash_movements(_active_session_or_error()["id"], get_db_path())
+
+
+@router.post("/session/movements")
+def create_cash_movement(body: CashMovementIn, user=Depends(get_current_user)):
+    session = _active_session_or_error()
+    return unwrap(add_cash_movement(session["id"], body.kind, body.amount, body.reason, get_db_path(), user_id=user["id"]))
 
 
 @router.get("/sessions")
-def session_history(user=Depends(get_current_user)):
-    return get_pos_sessions(db_path=get_db_path())
+def session_history(user=Depends(require_manager)):
+    return list_sessions(get_db_path())
+
+
+@router.get("/sessions/{session_id}/report")
+def full_session_report(session_id: int, user=Depends(get_current_user)):
+    """Managers see every session. A cashier only gets the session they closed, without profit."""
+    manager = user["role"] == "manager"
+    report = session_report(session_id, get_db_path(), include_profit=manager)
+    if not manager and (report is None or report["status"] != "CLOSED" or report["closed_by_user_id"] != user["id"]):
+        raise HTTPException(status_code=403, detail="هذه العملية متاحة للمدير فقط")
+    if report is None:
+        raise HTTPException(status_code=404, detail="الجلسة غير موجودة")
+    return report
 
 
 @router.get("/sessions/{session_id}/summary")
-def session_summary(session_id: int, user=Depends(get_current_user)):
+def session_summary(session_id: int, user=Depends(require_manager)):
     summary = calculate_session_summary(session_id, db_path=get_db_path())
     if not summary:
         raise HTTPException(status_code=404, detail="الجلسة غير موجودة")
@@ -110,6 +124,8 @@ def session_summary(session_id: int, user=Depends(get_current_user)):
 
 @router.get("/sessions/{session_id}/expenses")
 def session_expenses(session_id: int, user=Depends(get_current_user)):
+    if user["role"] != "manager" and _active_session_or_error()["id"] != session_id:
+        raise HTTPException(status_code=403, detail="هذه العملية متاحة للمدير فقط")
     return get_session_expenses(session_id, db_path=get_db_path())
 
 
@@ -141,7 +157,7 @@ def expense_detail(expense_id: int, user=Depends(get_current_user)):
 
 @router.delete("/expenses/{expense_id}")
 def remove_expense(expense_id: int, user=Depends(get_current_user)):
-    return unwrap(delete_expense(expense_id, db_path=get_db_path()))
+    return unwrap(delete_expense(expense_id, db_path=get_db_path(), user_id=user["id"]))
 
 
 @router.post("/sales")

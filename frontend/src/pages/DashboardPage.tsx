@@ -19,7 +19,7 @@ type Summary = {
   net_sales_today: number;
   current_session_status: string;
   current_session_id: number | null;
-  current_session_expected_cash: number;
+  current_session_expected_cash: number | null;
 };
 
 type Sale = { id: number; sale_date: string; customer_name: string | null; total_amount: number; payment_method: string };
@@ -68,7 +68,7 @@ export function DashboardPage() {
       {summary && (
         <div className="cards">
           <div className="card"><span>حالة الجلسة الحالية</span><strong className={summary.current_session_id ? "status-open" : "status-closed"}>{summary.current_session_id ? `جلسة #${summary.current_session_id} - ${summary.current_session_status}` : summary.current_session_status}</strong></div>
-          <div className="card"><span>الرصيد النقدي المتوقع</span><strong>{money(summary.current_session_expected_cash)}</strong></div>
+          {summary.current_session_expected_cash !== null && <div className="card"><span>الرصيد النقدي المتوقع</span><strong>{money(summary.current_session_expected_cash)}</strong></div>}
           <div className="card"><span>مبيعات اليوم</span><strong>{money(summary.sales_today)}</strong></div>
           <div className="card"><span>صافي مبيعات اليوم</span><strong>{money(summary.net_sales_today)}</strong></div>
           <div className="card"><span>مرتجعات اليوم</span><strong>{money(summary.returns_today)}</strong></div>

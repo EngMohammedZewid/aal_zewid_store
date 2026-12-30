@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { money, unitLabel } from "../constants";
 import type { ShopSettings } from "../settings";
@@ -25,8 +25,16 @@ export type ReceiptItem = {
   subtotal: number | string;
 };
 
-/** Opens the print dialog once with a receipt sized for the shop's paper. Nothing is drawn on screen. */
+const isSheet = (settings: ShopSettings) => settings.receipt_paper === "A4" || settings.receipt_paper === "A5";
+
+/** Prints one invoice. */
 export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptSale; items: ReceiptItem[]; settings: ShopSettings; onDone: () => void }) {
+  const Invoice = isSheet(settings) ? SheetInvoice : RollReceipt;
+  return <PrintPage settings={settings} onDone={onDone}><Invoice sale={sale} items={items} settings={settings} /></PrintPage>;
+}
+
+/** Opens the print dialog once with a page sized for the shop's paper. Nothing is drawn on screen. */
+export function PrintPage({ settings, onDone, children }: { settings: ShopSettings; onDone: () => void; children: ReactNode }) {
   const done = useRef(onDone);
   done.current = onDone;
 
@@ -39,14 +47,14 @@ export function PrintReceipt({ sale, items, settings, onDone }: { sale: ReceiptS
   }, []);
 
   const paper = settings.receipt_paper;
-  const sheet = paper === "A4" || paper === "A5";
+  const sheet = isSheet(settings);
   const page = sheet
     ? `size: ${paper} portrait; margin: ${paper === "A4" ? "12mm 12mm 14mm" : "8mm 8mm 11mm"}; @bottom-center { content: "صفحة " counter(page) " من " counter(pages); font: 10px "Segoe UI", Tahoma, Arial, sans-serif; direction: rtl; color: #555; }`
     : "margin: 0;";
   return createPortal(
     <div className={`receipt receipt-${settings.receipt_paper} ${sheet ? "receipt-sheet" : ""}`} dir="rtl">
       <style>{`@media print { @page { ${page} } }`}</style>
-      {sheet ? <SheetInvoice sale={sale} items={items} settings={settings} /> : <RollReceipt sale={sale} items={items} settings={settings} />}
+      {children}
     </div>,
     document.body,
   );

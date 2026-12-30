@@ -1038,11 +1038,12 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
 
 
 def _create_business_tables(cursor):
-    """Sections, investors and saved sale costs. New tables only, so any database can take them."""
-    from core import investors, sections
+    """Sections, investors, saved sale costs and drawer control. New tables only, so any database can take them."""
+    from core import investors, pos_sessions, sections
 
     sections.create_tables(cursor)
     investors.create_tables(cursor)
+    pos_sessions.create_tables(cursor)
 
 
 def init_db(db_path=DEFAULT_DB_PATH, seed_sample_data=True):
@@ -1096,6 +1097,9 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         DROP TABLE IF EXISTS auth_sessions;
         DROP TABLE IF EXISTS sale_return_items;
         DROP TABLE IF EXISTS sale_returns;
+        DROP TABLE IF EXISTS cancelled_expenses;
+        DROP TABLE IF EXISTS drawer_counts;
+        DROP TABLE IF EXISTS cash_movements;
         DROP TABLE IF EXISTS expenses;
         DROP TABLE IF EXISTS sale_items;
         DROP TABLE IF EXISTS sales;
@@ -2299,8 +2303,8 @@ def add_expense(session_id, category, description, amount, payment_method="كا�
         conn.close()
 
 
-def delete_expense(expense_id, db_path=DEFAULT_DB_PATH):
-    """Delete an expense only while its parent session remains open."""
+def delete_expense(expense_id, db_path=DEFAULT_DB_PATH, user_id=None):
+    """Cancel an expense while its session is open. A copy stays in ``cancelled_expenses``."""
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -2318,6 +2322,13 @@ def delete_expense(expense_id, db_path=DEFAULT_DB_PATH):
             return False, "المصروف غير موجود"
         if row["status"] != "OPEN":
             return False, "لا يمكن تعديل عملية مالية بعد إغلاق الجلسة"
+        cursor.execute(
+            """
+            INSERT INTO cancelled_expenses (expense_id, session_id, expense_date, category, description, amount, payment_method, user_id, cancelled_by_user_id, cancelled_at)
+            SELECT id, session_id, expense_date, category, description, amount, payment_method, user_id, ?, ? FROM expenses WHERE id=?
+            """,
+            (user_id, _now_str(), expense_id),
+        )
         cursor.execute("DELETE FROM expenses WHERE id=?", (expense_id,))
         conn.commit()
         return True, "تم حذف المصروف بنجاح"
@@ -3146,7 +3157,12 @@ def calculate_session_summary(session_id, db_path=DEFAULT_DB_PATH):
     for row in expense_rows:
         expense_categories[row["category"]] = round_amount(expense_categories.get(row["category"], 0.0) + row["amount"])
 
-    expected_cash = round_amount(session["opening_balance"] + sales_totals[PAYMENT_BUCKET_CASH] - return_totals[PAYMENT_BUCKET_CASH] - expense_totals[PAYMENT_BUCKET_CASH])
+    cursor.execute("SELECT kind, SUM(amount) AS total FROM cash_movements WHERE session_id=? GROUP BY kind", (session_id,))
+    moved = {row["kind"]: row["total"] for row in cursor.fetchall()}
+    deposits, withdrawals = round_amount(moved.get("deposit", 0.0)), round_amount(moved.get("withdrawal", 0.0))
+    expected_cash = round_amount(
+        session["opening_balance"] + sales_totals[PAYMENT_BUCKET_CASH] - return_totals[PAYMENT_BUCKET_CASH] - expense_totals[PAYMENT_BUCKET_CASH] + deposits - withdrawals
+    )
     difference = None
     if session["actual_closing_balance"] is not None:
         difference = round_amount(session["actual_closing_balance"] - expected_cash)
@@ -3178,6 +3194,8 @@ def calculate_session_summary(session_id, db_path=DEFAULT_DB_PATH):
         "electronic_expenses": expense_totals[PAYMENT_BUCKET_ELECTRONIC],
         "other_expenses": expense_totals[PAYMENT_BUCKET_OTHER],
         "non_cash_expenses": round_amount(expense_totals[PAYMENT_BUCKET_CARD] + expense_totals[PAYMENT_BUCKET_ELECTRONIC] + expense_totals[PAYMENT_BUCKET_OTHER]),
+        "cash_deposits": deposits,
+        "cash_withdrawals": withdrawals,
         "expected_cash_balance": expected_cash,
         "actual_closing_balance": round_amount(session["actual_closing_balance"]) if session["actual_closing_balance"] is not None else None,
         "difference": difference if difference is not None else (round_amount(session["balance_difference"]) if session["balance_difference"] is not None else None),
