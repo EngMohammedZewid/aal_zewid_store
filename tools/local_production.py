@@ -301,27 +301,38 @@ def _read_runtime_file():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _open_local(origin, path, headers=None, **options):
+    """Call the running store directly: no system proxy, and no wait for "localhost" to be tried as ::1."""
+    host = origin.split("://", 1)[1]
+    request = urllib.request.Request(
+        f"http://{HOST}:{host.rsplit(':', 1)[1]}{path}", headers={**(headers or {}), "Host": host}, **options
+    )
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=15)
+
+
 def stop():
     payload = _read_runtime_file()
-    request = urllib.request.Request(
-        payload["origin"] + "/api/runtime/shutdown",
-        data=b"{}",
-        method="POST",
-        headers={"Content-Type": "application/json", "X-Store-Shutdown": payload["token"]},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _open_local(
+            payload["origin"],
+            "/api/runtime/shutdown",
+            headers={"Content-Type": "application/json", "X-Store-Shutdown": payload["token"]},
+            data=b"{}",
+            method="POST",
+        ) as response:
             if response.status != 200:
                 raise RuntimeConfigError("The runtime did not accept shutdown.")
     except urllib.error.HTTPError as exc:
         raise RuntimeConfigError("The runtime refused shutdown.") from exc
+    except OSError as exc:
+        raise RuntimeConfigError("The runtime did not answer the shutdown request.") from exc
     print("Shutdown requested.", flush=True)
 
 
 def status():
     payload = _read_runtime_file()
     try:
-        with urllib.request.urlopen(payload["origin"] + "/api/health", timeout=3) as response:
+        with _open_local(payload["origin"], "/api/health") as response:
             body = response.read().decode("utf-8")
     except (OSError, urllib.error.URLError) as exc:
         raise RuntimeConfigError("The runtime did not answer the health check.") from exc
