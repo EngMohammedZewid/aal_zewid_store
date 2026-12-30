@@ -1037,6 +1037,14 @@ def _run_migrations(cursor, db_path=DEFAULT_DB_PATH):
     _create_indexes(cursor)
 
 
+def _create_business_tables(cursor):
+    """Sections, investors and saved sale costs. New tables only, so any database can take them."""
+    from core import investors, sections
+
+    sections.create_tables(cursor)
+    investors.create_tables(cursor)
+
+
 def init_db(db_path=DEFAULT_DB_PATH, seed_sample_data=True):
     db_exists_before_init = os.path.exists(db_path)
     conn = get_connection(db_path)
@@ -1055,6 +1063,7 @@ def init_db(db_path=DEFAULT_DB_PATH, seed_sample_data=True):
         cursor = conn.cursor()
         _create_schema(cursor)
         _run_migrations(cursor, db_path)
+        _create_business_tables(cursor)
         _seed_default_product_units(cursor)
         conn.commit()
 
@@ -1100,11 +1109,19 @@ def reset_db(db_path=DEFAULT_DB_PATH):
         DROP TABLE IF EXISTS suppliers;
         DROP TABLE IF EXISTS categories;
         DROP TABLE IF EXISTS users;
+        DROP TABLE IF EXISTS sale_item_costs;
+        DROP TABLE IF EXISTS investor_stock_entries;
+        DROP TABLE IF EXISTS product_extras;
+        DROP TABLE IF EXISTS investor_entries;
+        DROP TABLE IF EXISTS investors;
+        DROP TABLE IF EXISTS category_sections;
+        DROP TABLE IF EXISTS sections;
         DROP TABLE IF EXISTS app_settings;
         DROP TABLE IF EXISTS schema_migrations;
         """
     )
     _create_schema(cursor)
+    _create_business_tables(cursor)
     if phase_migrations_enabled(db_path):
         apply_phase1(cursor)
         from core.phase5_operations import apply_phase5
@@ -1246,6 +1263,7 @@ def get_low_stock_products(db_path=DEFAULT_DB_PATH):
         LEFT JOIN categories c ON p.category_id = c.id
         LEFT JOIN suppliers s ON p.supplier_id = s.id
         WHERE p.stock_quantity <= p.reorder_level
+          AND NOT EXISTS (SELECT 1 FROM product_extras e WHERE e.product_id = p.id AND e.is_service = 1)
         ORDER BY p.stock_quantity ASC
         """
     )
@@ -1275,7 +1293,10 @@ def search_products(query, db_path=DEFAULT_DB_PATH):
 
 
 def _present_products(rows, db_path):
+    from core.investors import attach_product_extras
     from core.phase5_operations import apply_inventory_view
+
+    rows = attach_product_extras(rows, db_path)
 
     return apply_inventory_view(rows, db_path)
 
@@ -1441,7 +1462,7 @@ def _integrity_message(error):
     return "تعذر حفظ المنتج بسبب تعارض في البيانات."
 
 
-def insert_product(conn, cursor, blocked, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None, seed_units=True):
+def insert_product(conn, cursor, blocked, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None, seed_units=True, extras=None):
     """Insert a product inside the caller's transaction. On failure the caller must roll back."""
     fields, error = _validate_product_input(
         cursor, None, sku, name, category_id, supplier_id, cost_price, selling_price, stock_quantity, reorder_level, sku_required=False
@@ -1495,17 +1516,25 @@ def insert_product(conn, cursor, blocked, sku, name, category_id, cost_price, se
     unit_error = _save_unit_rows(cursor, conn, product_id, unit_rows, cost, selling, db_path)
     if unit_error:
         return False, unit_error
+    if extras and any(extras.values()):
+        from core.investors import apply_product_change
+
+        if blocked is not None:
+            return False, "الخدمات والممولين متاحين في نظام المخزون الحالي بس."
+        extras_error = apply_product_change(cursor, product_id, {"stock": 0, "cost": cost}, extras)
+        if extras_error:
+            return False, extras_error
     return True, {"message": "تمت إضافة المنتج.", "sku": sku_text, "id": product_id}
 
 
-def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None):
+def add_product(sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, base_unit_name=None, units=None, extras=None):
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
         blocked = _begin_legacy_stock_write(cursor, db_path)
         saved, payload = insert_product(
             conn, cursor, blocked, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id,
-            db_path=db_path, base_unit_name=base_unit_name, units=units,
+            db_path=db_path, base_unit_name=base_unit_name, units=units, extras=extras,
         )
         if not saved:
             conn.rollback()
@@ -1522,7 +1551,9 @@ def add_product(sku, name, category_id, cost_price, selling_price, stock_quantit
         conn.close()
 
 
-def update_product(product_id, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, units=None):
+def update_product(product_id, sku, name, category_id, cost_price, selling_price, stock_quantity, reorder_level, supplier_id, db_path=DEFAULT_DB_PATH, units=None, extras=None):
+    from core.investors import apply_product_change, product_state
+
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -1550,6 +1581,7 @@ def update_product(product_id, sku, name, category_id, cost_price, selling_price
         if blocked is not None and fields["stock_quantity"] != current_stock:
             conn.rollback()
             return blocked
+        before = product_state(cursor, product_id)
         stored_cost = fields["cost_price"]
         stored_selling = fields["selling_price"]
         cursor.execute(
@@ -1587,6 +1619,13 @@ def update_product(product_id, sku, name, category_id, cost_price, selling_price
         if unit_error:
             conn.rollback()
             return False, unit_error
+        if blocked is None:
+            extras_error = apply_product_change(cursor, product_id, before, extras)
+        else:
+            extras_error = "الخدمات والممولين متاحين في نظام المخزون الحالي بس." if extras and any(extras.values()) else None
+        if extras_error:
+            conn.rollback()
+            return False, extras_error
         conn.commit()
         return True, "تم حفظ المنتج."
     except sqlite3.IntegrityError as error:
@@ -1676,6 +1715,8 @@ def _product_movement_exists(cursor, product_id):
 
 
 def adjust_stock(product_id, new_quantity, db_path=DEFAULT_DB_PATH):
+    from core.investors import apply_product_change, product_state
+
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -1683,7 +1724,16 @@ def adjust_stock(product_id, new_quantity, db_path=DEFAULT_DB_PATH):
         if blocked is not None:
             conn.rollback()
             return blocked
+        cursor.execute("SELECT 1 FROM products WHERE id=?", (product_id,))
+        if cursor.fetchone() is None:
+            conn.rollback()
+            return False, "المنتج غير موجود"
+        before = product_state(cursor, product_id)
         cursor.execute("UPDATE products SET stock_quantity=? WHERE id=?", (new_quantity, product_id))
+        error = apply_product_change(cursor, product_id, before)
+        if error:
+            conn.rollback()
+            return False, error
         conn.commit()
         return True, "تم تعديل كمية المخزون بنجاح."
     except Exception:
@@ -2034,6 +2084,8 @@ def _apply_last_purchase_cost(cursor, item):
 
 def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
     """Receive an order into the legacy stock, counted in base pieces."""
+    from core.investors import get_extras, record_purchase
+
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -2051,8 +2103,12 @@ def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
         cursor.execute("UPDATE purchase_orders SET status='تم الاستلام' WHERE id=?", (po_id,))
         cursor.execute("SELECT * FROM purchase_order_items WHERE po_id=? ORDER BY id", (po_id,))
         for item in cursor.fetchall():
+            if get_extras(cursor, item["product_id"])["is_service"]:
+                conn.rollback()
+                return False, "أمر الشراء فيه خدمة، والخدمات مالهاش مخزون."
             if "base_quantity_decimal" not in item.keys() or item["base_quantity_decimal"] is None:
                 cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (item["quantity"], item["product_id"]))
+                record_purchase(cursor, item["product_id"], item["quantity"], item["quantity"] * item["unit_cost"])
                 continue
             pieces = Decimal(item["base_quantity_decimal"])
             if pieces != pieces.to_integral_value():
@@ -2060,6 +2116,7 @@ def mark_po_received(po_id, db_path=DEFAULT_DB_PATH):
                 return False, "كمية الاستلام بالقطعة يجب أن تكون رقماً صحيحاً. راجع الكمية وعدد القطع في الوحدة."
             cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (int(pieces), item["product_id"]))
             _apply_last_purchase_cost(cursor, item)
+            record_purchase(cursor, item["product_id"], pieces, Decimal(item["quantity_decimal"]) * Decimal(item["purchase_unit_cost_decimal"]))
         conn.commit()
         return True, "تم استلام أمر الشراء وإضافة الكميات إلى المخزون بنجاح!"
     except Exception:
@@ -2273,6 +2330,8 @@ def delete_expense(expense_id, db_path=DEFAULT_DB_PATH):
 
 def record_sale(customer_id, items, total_amount, discount, tax_amount, payment_method, session_id=None, db_path=DEFAULT_DB_PATH, user_id=None):
     """Record a sale atomically. items is a list of product, quantity, price, and subtotal."""
+    from core.investors import get_extras, record_sold_line
+
     conn = get_connection(db_path)
     cursor = conn.cursor()
     try:
@@ -2351,7 +2410,8 @@ def record_sale(customer_id, items, total_amount, discount, tax_amount, payment_
                 pieces_per_unit = 1
 
             required_base_quantity = calculate_base_quantity(quantity, pieces_per_unit)
-            if product_row["stock_quantity"] < required_base_quantity:
+            extras = get_extras(cursor, product_id)
+            if not extras["is_service"] and product_row["stock_quantity"] < required_base_quantity:
                 return False, "الكمية المطلوبة غير متوفرة في المخزون"
 
             if unit_price <= 0 and product_row["selling_price"] > 0:
@@ -2367,7 +2427,9 @@ def record_sale(customer_id, items, total_amount, discount, tax_amount, payment_
                 """,
                 (sale_id, product_id, product_unit_id, unit_name, quantity, unit_price, pieces_per_unit, required_base_quantity, subtotal),
             )
-            cursor.execute("UPDATE products SET stock_quantity = stock_quantity - ? WHERE id=?", (required_base_quantity, product_id))
+            record_sold_line(cursor, cursor.lastrowid, product_id, required_base_quantity, extras)
+            if not extras["is_service"]:
+                cursor.execute("UPDATE products SET stock_quantity = stock_quantity - ? WHERE id=?", (required_base_quantity, product_id))
 
         generic_customer_id = _get_generic_customer_id(cursor)
         if customer_id and customer_id != generic_customer_id:
@@ -2915,6 +2977,8 @@ def preview_sale_return(original_sale_id, items, refund_method="نفس طريق�
 
 def record_sale_return(original_sale_id, session_id, items, refund_method, reason=None, notes=None, db_path=DEFAULT_DB_PATH, user_id=None):
     """Create a full or partial return linked to an original sale in one transaction."""
+    from core.investors import record_returned_line
+
     if not items:
         return False, "اختر منتجًا واحدًا على الأقل للاسترجاع"
     requested_map = {}
@@ -2968,7 +3032,8 @@ def record_sale_return(original_sale_id, session_id, items, refund_method, reaso
                 """,
                 (line["return_id"] if "return_id" in line else return_id, line["original_sale_item_id"], line["product_id"], line["quantity"], line["unit_price"], line["subtotal"], line["tax_amount"], line["discount_amount"], line["line_total"]),
             )
-            cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (line["base_quantity"], line["product_id"]))
+            if record_returned_line(cursor, line["original_sale_item_id"], line["product_id"], line["quantity"], line["base_quantity"]):
+                cursor.execute("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?", (line["base_quantity"], line["product_id"]))
 
         generic_customer_id = _get_generic_customer_id(cursor)
         if sale_row["customer_id"] and sale_row["customer_id"] != generic_customer_id:
@@ -3170,7 +3235,7 @@ def get_dashboard_summary(db_path=DEFAULT_DB_PATH):
     product_row = cursor.fetchone()
     total_products = product_row["total_items"] or 0
     inventory_value = round_amount(product_row["total_val"] or 0.0)
-    cursor.execute("SELECT COUNT(*) FROM products WHERE stock_quantity <= reorder_level")
+    cursor.execute("SELECT COUNT(*) FROM products p WHERE stock_quantity <= reorder_level AND NOT EXISTS (SELECT 1 FROM product_extras e WHERE e.product_id = p.id AND e.is_service = 1)")
     low_stock = cursor.fetchone()[0]
     from core.phase5_operations import inventory_dashboard_figures
 
@@ -3373,14 +3438,15 @@ def get_financial_overview(db_path=DEFAULT_DB_PATH, date_from=None, date_to=None
     """Return profit metrics adjusted for returns and expenses.
 
     Revenue and profit exclude the collected tax, which is reported on its own
-    as ``tax_collected``. Cost of goods is the base pieces sold times the
-    product's current ``cost_price`` (the legacy schema keeps no cost snapshot).
+    as ``tax_collected``. Cost of goods is the cost saved with each sale line;
+    sales made before costs were saved use the product's current ``cost_price``.
     Sales count by sale date, returns by return date and expenses by expense
     date, all limited to the optional inclusive ``date_from``..``date_to``.
     Raises ``ValueError`` with an Arabic message for an invalid range.
     """
     from core.cutover import DECIMAL_ACTIVE, current_cutover_state
     from core.phase4_sales import unified_financial_overview
+    from core.sections import LINE_COGS_SQL
 
     ok, bounds = financial_period_bounds(date_from, date_to)
     if not ok:
@@ -3411,10 +3477,11 @@ def get_financial_overview(db_path=DEFAULT_DB_PATH, date_from=None, date_to=None
     returns_paid, returns_tax = cursor.fetchone()
     cursor.execute(
         f"""
-        SELECT COALESCE(SUM({_LEGACY_LINE_BASE_SQL} * p.cost_price), 0)
+        SELECT COALESCE(SUM({LINE_COGS_SQL}), 0)
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
+        LEFT JOIN sale_item_costs c ON c.sale_item_id = si.id
         WHERE {sale_where}
         """,
         sale_params,
@@ -3422,11 +3489,12 @@ def get_financial_overview(db_path=DEFAULT_DB_PATH, date_from=None, date_to=None
     gross_cogs = round_amount(cursor.fetchone()[0] or 0.0)
     cursor.execute(
         f"""
-        SELECT COALESCE(SUM(sri.quantity * {_LEGACY_LINE_BASE_SQL} / si.quantity * p.cost_price), 0)
+        SELECT COALESCE(SUM(CASE WHEN c.is_service = 1 THEN 0 ELSE 1.0 * sri.quantity / si.quantity * {LINE_COGS_SQL} END), 0)
         FROM sale_return_items sri
         JOIN sale_returns sr ON sr.id = sri.return_id
         JOIN sale_items si ON si.id = sri.original_sale_item_id
         JOIN products p ON p.id = sri.product_id
+        LEFT JOIN sale_item_costs c ON c.sale_item_id = si.id
         WHERE si.quantity > 0 AND {return_where}
         """,
         return_params,

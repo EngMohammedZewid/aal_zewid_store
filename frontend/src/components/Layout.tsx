@@ -12,6 +12,7 @@ const LINKS = [
   { to: "/suppliers", label: "🚚 المورّدون والمشتريات", end: false, managerOnly: true },
   { to: "/customers", label: "👥 العملاء والولاء", end: false, managerOnly: true },
   { to: "/analytics", label: "📈 التحليلات والتقارير", end: false, managerOnly: true },
+  { to: "/investors", label: "💼 الممولين", end: false, managerOnly: true },
   { to: "/users", label: "👤 المستخدمون", end: false, managerOnly: true },
   { to: "/settings", label: "⚙️ الإعدادات", end: false, managerOnly: true },
 ];

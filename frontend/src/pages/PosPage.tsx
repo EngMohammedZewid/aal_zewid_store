@@ -25,6 +25,7 @@ type Product = {
   stock_quantity: number;
   inventory_authority?: string;
   on_hand_label?: string;
+  is_service?: boolean;
 };
 type Unit = { id: number; unit_name: string; selling_price: number; pieces_per_unit: number; is_default: number; conversion_factor_decimal?: string | null };
 type OperationMode = { state: string | null; decimal_posting: boolean; legacy_stock_writes: boolean; inventory_authority: string };
@@ -410,7 +411,7 @@ export function PosPage() {
               <tbody>
                 {filtered.map((product) => (
                   <tr key={product.id} className={`clickable ${selectedProduct?.id === product.id ? "selected" : ""}`} onClick={() => chooseProduct(product)}>
-                    <td>{product.sku}</td><td>{product.name}</td><td>{money(product.selling_price)}</td><td>{product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td>
+                    <td>{product.sku}</td><td>{product.name}</td><td>{money(product.selling_price)}</td><td>{product.is_service ? "خدمة" : product.inventory_authority === "decimal" ? product.on_hand_label : product.stock_quantity}</td>
                   </tr>
                 ))}
               </tbody>

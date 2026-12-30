@@ -35,14 +35,28 @@ def _unit_payload(body):
     return [unit.model_dump() for unit in body.units]
 
 
+def _extras_payload(body):
+    """Only the fields the client sent, so older clients leave the others unchanged."""
+    return {key: getattr(body, key) for key in ("is_service", "investor_id") if key in body.model_fields_set}
+
+
+def _for_role(products, user):
+    """Cashiers do not see which goods belong to an investor."""
+    if user["role"] != "manager":
+        for product in products:
+            product.pop("investor_id", None)
+            product.pop("investor_name", None)
+    return products
+
+
 @router.get("/products")
 def list_products(low_stock: bool = False, q: str = "", user=Depends(get_current_user)):
     db_path = get_db_path()
     if q.strip():
-        return search_products(q.strip(), db_path=db_path)
+        return _for_role(search_products(q.strip(), db_path=db_path), user)
     if low_stock:
-        return get_low_stock_products(db_path=db_path)
-    return get_all_products(db_path=db_path)
+        return _for_role(get_low_stock_products(db_path=db_path), user)
+    return _for_role(get_all_products(db_path=db_path), user)
 
 
 @router.get("/products/{product_id}/units")
@@ -87,6 +101,7 @@ def create_product(body: ProductIn, user=Depends(require_manager)):
             db_path=get_db_path(),
             base_unit_name=body.base_unit_name,
             units=_unit_payload(body),
+            extras=_extras_payload(body),
         )
     )
 
@@ -106,6 +121,7 @@ def edit_product(product_id: int, body: ProductIn, user=Depends(require_manager)
             _empty_to_none(body.supplier_id),
             db_path=get_db_path(),
             units=_unit_payload(body),
+            extras=_extras_payload(body),
         )
     )
 

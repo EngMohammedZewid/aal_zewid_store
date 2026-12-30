@@ -29,6 +29,9 @@ class ProductIn(BaseModel):
     supplier_id: Optional[int] = None
     base_unit_name: Optional[str] = None
     units: Optional[List[UnitIn]] = None
+    # Left out of the request, these keep their saved values.
+    is_service: bool = False
+    investor_id: Optional[int] = None
 
 
 class BaseUnitIn(BaseModel):
@@ -293,6 +296,28 @@ class SettingsIn(BaseModel):
     store_address: Optional[str] = None
     receipt_footer: Optional[str] = None
     receipt_paper: Optional[str] = None
+
+
+class SectionIn(BaseModel):
+    name: str
+
+
+class CategorySectionIn(BaseModel):
+    section_id: Optional[int] = None
+
+
+class InvestorIn(BaseModel):
+    name: str
+    phone: str = ""
+    notes: str = ""
+    profit_percent: str
+
+
+class InvestorEntryIn(BaseModel):
+    kind: str
+    amount: str
+    entry_date: Optional[str] = None
+    notes: str = ""
 
 
 class PasswordChangeIn(BaseModel):

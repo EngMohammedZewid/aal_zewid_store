@@ -296,7 +296,7 @@ export function SuppliersPage() {
               <label>المنتج
                 <select value={productId} onChange={(event) => loadUnits(event.target.value)}>
                   <option value="">اختر المنتج</option>
-                  {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+                  {products.filter((product) => !product.is_service).map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
                 </select>
               </label>
               <button className="btn btn-green" type="button" onClick={() => setNewProductOpen(true)}>+ منتج جديد</button>

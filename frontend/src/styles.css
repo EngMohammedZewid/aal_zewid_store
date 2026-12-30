@@ -292,3 +292,8 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 
 .purchase-line { align-items: end; }
 .purchase-line select { max-width: 260px; }
+
+.report-panel { margin-bottom: 16px; }
+.totals-row td { font-weight: 700; border-top: 2px solid #cbd5e1; }
+.investor-due { background: #ecfdf5; }
+.section-item { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }

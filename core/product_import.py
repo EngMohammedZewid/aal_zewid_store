@@ -39,6 +39,7 @@ from core.db import (
     insert_product,
     round_amount,
 )
+from core.investors import apply_product_change, product_state
 from core.phase6_catalog import highest_category_sequences, next_sku_for_code, normalize_category_code
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -82,6 +83,7 @@ COLUMNS = (
     ("unit2", "وحدة أكبر 2", 13),
     ("pieces2", "عدد القطع في وحدة 2", 19),
     ("unit_price2", "سعر بيع وحدة 2", 16),
+    ("investor", "الممول", 20),
 )
 HEADERS = {key: header for key, header, _ in COLUMNS}
 NUMBERS = {"cost", "price", "stock", "reorder", "pieces1", "unit_price1", "pieces2", "unit_price2"}
@@ -116,8 +118,14 @@ def _load_shop(cursor):
             "pieces": _number(row["pieces_per_unit"]),
             "price": _number(row["selling_price"]),
         }
+    investors = [dict(row) for row in cursor.execute("SELECT id, name FROM investors ORDER BY id")]
+    owners = {
+        row["product_id"]: row
+        for row in cursor.execute("SELECT e.product_id, e.is_service, i.name FROM product_extras e LEFT JOIN investors i ON i.id = e.investor_id")
+    }
     products = []
     for row in cursor.execute("SELECT * FROM products ORDER BY id"):
+        owner = owners.get(row["id"])
         category = category_by_id.get(row["category_id"])
         supplier = supplier_by_id.get(row["supplier_id"])
         products.append({
@@ -134,8 +142,10 @@ def _load_shop(cursor):
             "stock": _number(row["stock_quantity"]),
             "reorder": _number(row["reorder_level"]),
             "units": units.get(row["id"], {}),
+            "investor": _text(owner["name"]) if owner else "",
+            "is_service": bool(owner and owner["is_service"]),
         })
-    return {"products": products, "categories": categories, "suppliers": suppliers}
+    return {"products": products, "categories": categories, "suppliers": suppliers, "investors": investors}
 
 
 def _text(value):
@@ -181,7 +191,7 @@ def _unit_name(label):
 
 
 def _row_values(product):
-    values = {key: product[key] for key in ("sku", "name", "category", "category_code", "cost", "price", "stock", "reorder", "supplier")}
+    values = {key: product[key] for key in ("sku", "name", "category", "category_code", "cost", "price", "stock", "reorder", "supplier", "investor")}
     for slot, (name, unit) in enumerate(list(product["units"].items())[:2], start=1):
         values.update({f"unit{slot}": _label(name), f"pieces{slot}": unit["pieces"], f"unit_price{slot}": unit["price"]})
     return values
@@ -235,6 +245,7 @@ def build_workbook(db_path, include_products):
     names = {
         "category": sorted({_text(row["name"]) for row in shop["categories"]} - {""}),
         "supplier": sorted({_text(row["name"]) for row in shop["suppliers"]} - {""}),
+        "investor": sorted(_text(row["name"]) for row in shop["investors"]),
         "unit": [label for name, label in UNIT_LABELS.items() if name != "Piece"],
     }
     for column, (kind, values) in enumerate(names.items(), start=1):
@@ -243,7 +254,7 @@ def build_workbook(db_path, include_products):
         if not values:
             continue
         letter = get_column_letter(column)
-        # A new category may be typed, so only units and suppliers are limited to the list.
+        # A new category may be typed, so only units, suppliers and investors are limited to the list.
         rule = DataValidation(
             type="list",
             formula1=f"'{LIST_SHEET}'!${letter}$1:${letter}${len(values)}",
@@ -291,6 +302,7 @@ def _write_help(book, font, bold, fill):
         (HEADERS["pieces1"], "مطلوب لو كتبت الوحدة.", 1000),
         (HEADERS["unit_price1"], "فاضي للوحدة الجديدة = سعر القطعة × عدد القطع.", 1400),
         ("وحدة أكبر 2", "زي وحدة 1، لو بتبيع بوحدتين (عمود وكرتونة مثلاً).", ""),
+        (HEADERS["investor"], "اختياري: المنتج اتشرى بفلوس مين. لازم يكون متسجل في صفحة الممولين الأول.", ""),
         ("", "", ""),
         ("ملاحظات", "المثال اللي في العمود التالت للتوضيح بس. اكتب منتجاتك في شيت «المنتجات»، كل منتج في سطر.", ""),
         ("", "الخانة الفاضية في منتج موجود معناها: سيب القيمة زي ما هي. ومسح السطر مش بيمسح المنتج.", ""),
@@ -440,6 +452,7 @@ class _Planner:
         self.names = {category_name_key(product["name"]): product for product in shop["products"]}
         self.categories = {category_name_key(row["name"]): row for row in shop["categories"] if _text(row["name"])}
         self.suppliers = {category_name_key(row["name"]): row for row in reversed(shop["suppliers"])}
+        self.investors = {category_name_key(row["name"]): row for row in shop["investors"]}
         self.codes = {row["code"] for row in shop["categories"] if row["code"]}
         self.new_categories = {}
         self.taken = set(self.products)
@@ -518,6 +531,12 @@ class _Planner:
             row["errors"].append(f"المورّد «{name}» غير موجود. ضيفه من صفحة المورّدين الأول.")
         return supplier
 
+    def _investor(self, row, name):
+        investor = self.investors.get(category_name_key(name))
+        if investor is None:
+            row["errors"].append(f"الممول «{name}» غير موجود. ضيفه من صفحة الممولين الأول.")
+        return investor
+
     def _next_sku(self, row, category):
         existing = self.categories.get(category["key"])
         if existing is not None:
@@ -551,6 +570,7 @@ class _Planner:
                 numbers[key] = _check_number(row, key, values[key])
         category = self._category(row, values) if "category" in values else None
         supplier = self._supplier(row, values["supplier"]) if "supplier" in values else None
+        investor = self._investor(row, values["investor"]) if "investor" in values else None
         units = _read_units(row, values)
         for name, unit in units.items():
             if not unit["pieces_written"]:
@@ -576,6 +596,7 @@ class _Planner:
             f"البيع: {_plain(_number(numbers['price']))}",
             f"الكمية: {numbers['stock']}",
             *(f"{_label(name)} ({unit['pieces']} قطعة): {_plain(_number(unit['price']))}" for name, unit in units.items()),
+            *([f"الممول: {investor['name']}"] if investor else []),
         ]
         row["operation"] = {
             "type": "add",
@@ -583,6 +604,7 @@ class _Planner:
             "name": fields["name"],
             "category_key": category["key"],
             "supplier_id": supplier["id"] if supplier else None,
+            "investor_id": investor["id"] if investor else None,
             **numbers,
             "units": {name: {"pieces": unit["pieces"], "price": unit["price"]} for name, unit in units.items()},
         }
@@ -622,9 +644,16 @@ class _Planner:
         if "supplier" in values and self._changed(row, "المورّد", values["supplier"], original.get("supplier"), current["supplier"], same_text):
             supplier = self._supplier(row, values["supplier"])
             changes["supplier_id"] = supplier["id"] if supplier else None
+        if "investor" in values and self._changed(row, "الممول", values["investor"], original.get("investor"), current["investor"], same_text):
+            investor = self._investor(row, values["investor"])
+            changes["investor_id"] = investor["id"] if investor else None
+            if product["is_service"]:
+                row["errors"].append("الخدمة ما ينفعش تتسجل على ممول.")
         for key, label in (("cost", "التكلفة"), ("price", "سعر البيع"), ("stock", "الكمية"), ("reorder", "حد التنبيه")):
             if key in values and self._changed(row, label, values[key], original.get(key), current[key], equal):
                 changes[key] = _check_number(row, key, values[key])
+        if product["is_service"] and changes.get("stock"):
+            row["errors"].append("الخدمة مالهاش مخزون.")
         units = self._unit_changes(row, values, original, product)
         if row["errors"]:
             return
@@ -790,12 +819,15 @@ def _add(connection, cursor, operation, category_ids, db_path):
         connection, cursor, None, operation["sku"], operation["name"], category_ids[operation["category_key"]],
         operation["cost"], operation["price"], operation["stock"], operation["reorder"], operation["supplier_id"],
         db_path=db_path, units=[base, *_unit_rows(operation["units"], operation["cost"])], seed_units=False,
+        extras={"investor_id": operation["investor_id"]},
     )
     return None if saved else payload
 
 
 def _update(connection, cursor, operation, category_ids, db_path):
     product_id, changes = operation["id"], dict(operation["changes"])
+    extras = {"investor_id": changes.pop("investor_id")} if "investor_id" in changes else None
+    before = product_state(cursor, product_id)
     if "category_key" in changes:
         changes["category_id"] = category_ids[changes.pop("category_key")]
     names = {"cost": "cost_price", "price": "selling_price", "stock": "stock_quantity", "reorder": "reorder_level"}
@@ -817,5 +849,7 @@ def _update(connection, cursor, operation, category_ids, db_path):
         cursor.execute("SELECT cost_price, selling_price FROM products WHERE id=?", (product_id,))
         product = cursor.fetchone()
         rows = _unit_rows(operation["units"], product["cost_price"])
-        return _save_unit_rows(cursor, connection, product_id, rows, product["cost_price"], product["selling_price"], db_path)
-    return None
+        error = _save_unit_rows(cursor, connection, product_id, rows, product["cost_price"], product["selling_price"], db_path)
+        if error:
+            return error
+    return apply_product_change(cursor, product_id, before, extras)
