@@ -28,6 +28,7 @@ const KINDS = {
     path: "/api/product-import",
     title: "استيراد المنتجات من Excel",
     item: "منتج",
+    column: "المنتج",
     empty: "نموذج فاضي للمنتجات الجديدة",
     current: "منتجاتي الحالية للتعديل والجرد",
     currentQuery: "products=true",
@@ -37,16 +38,27 @@ const KINDS = {
     path: "/api/supplier-import",
     title: "استيراد المورّدين من Excel",
     item: "مورّد",
+    column: "المورّد",
     empty: "نموذج فاضي للمورّدين الجداد",
     current: "المورّدين الحاليين للتعديل أو النقل لجهاز تاني",
     currentQuery: "current=true",
     hint: "المورّد بيتعرف باسمه: لو الاسم موجود بياناته بتتعدّل، ولو جديد بيتضاف. الخانة الفاضية بتسيب القيمة القديمة.",
   },
+  categories: {
+    path: "/api/category-import",
+    title: "استيراد التصنيفات من Excel",
+    item: "تصنيف",
+    column: "التصنيف",
+    empty: "نموذج فاضي للتصنيفات الجديدة",
+    current: "التصنيفات الحالية للتعديل أو النقل لجهاز تاني",
+    currentQuery: "current=true",
+    hint: "التصنيف بيتعرف باسمه: لو الاسم موجود بياناته بتتعدّل، ولو جديد بيتضاف. الخانة الفاضية بتسيب القيمة القديمة.",
+  },
 };
 
 /** Upload an Excel file, show what it would change, and save only after the user confirms. */
 export function ExcelImport({ kind, onClose, onSaved }: { kind: keyof typeof KINDS; onClose: () => void; onSaved: (message: string) => void }) {
-  const { path, title, item, empty, current, currentQuery, hint } = KINDS[kind];
+  const { path, title, item, column, empty, current, currentQuery, hint } = KINDS[kind];
   const [file, setFile] = useState<ArrayBuffer | null>(null);
   const [fileName, setFileName] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -121,7 +133,7 @@ export function ExcelImport({ kind, onClose, onSaved }: { kind: keyof typeof KIN
             {rows.length > 0 && (
               <div className="table-wrap import-rows">
                 <table>
-                  <thead><tr><th>السطر</th><th>الحالة</th>{kind === "products" && <th>SKU</th>}<th>{kind === "products" ? "المنتج" : "المورّد"}</th><th>التفاصيل</th></tr></thead>
+                  <thead><tr><th>السطر</th><th>الحالة</th>{kind === "products" && <th>SKU</th>}<th>{column}</th><th>التفاصيل</th></tr></thead>
                   <tbody>
                     {rows.map((row) => (
                       <tr key={row.row}>

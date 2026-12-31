@@ -166,7 +166,8 @@ textarea { width: 100%; min-height: 70px; }
 .mono { font-family: ui-monospace, Consolas, monospace; direction: ltr; text-align: right; }
 .truncate { overflow: hidden; text-overflow: ellipsis; }
 
-.categories-summary { margin: -4px 0 12px; }
+.categories-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.categories-summary { margin: 0; }
 .categories-warning-text { color: #b45309; }
 .categories-form {
   display: grid;

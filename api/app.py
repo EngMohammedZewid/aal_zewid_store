@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.deps import get_db_path
-from api.routers import analytics, auth, business, catalog, configuration, customers, dashboard, operations, pos, product_import, settings, supplier_import, suppliers, users
+from api.routers import analytics, auth, business, catalog, category_import, configuration, customers, dashboard, operations, pos, product_import, settings, supplier_import, suppliers, users
 from api.security import allowed_origins, api_docs_enabled, assert_production_cookie_policy, origin_allowed
 from core.auth import COOKIE_NAME, get_user_by_token, production_mode, seed_default_users
 from core.backup import BackupSchedule, backup_directory
@@ -126,6 +126,7 @@ def create_app():
     app.include_router(settings.router)
     app.include_router(product_import.router)
     app.include_router(supplier_import.router)
+    app.include_router(category_import.router)
     app.include_router(business.router)
 
     @app.get("/api/health", include_in_schema=False)

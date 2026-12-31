@@ -1,5 +1,6 @@
 import { FormEvent, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
+import { ExcelImport } from "./ExcelImport";
 import { Modal } from "./Modal";
 
 export type Category = {
@@ -38,6 +39,7 @@ export function CategoriesManager({
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [importing, setImporting] = useState(false);
 
   const editing = categories.find((category) => category.id === editingId) || null;
   const codeLocked = Boolean(editing?.code_locked);
@@ -125,12 +127,25 @@ export function CategoriesManager({
     }
   }
 
+  if (importing) {
+    return (
+      <ExcelImport
+        kind="categories"
+        onClose={() => setImporting(false)}
+        onSaved={async (message) => { setImporting(false); resetForm(); setNotice(message); await onChanged(); }}
+      />
+    );
+  }
+
   return (
     <Modal title="تصنيفات المنتجات" onClose={onClose}>
-      <p className="hint categories-summary">
-        {categories.length} تصنيف
-        {withoutCode > 0 && <> · <span className="categories-warning-text">{withoutCode} بدون رمز (لا يولّدون SKU تلقائياً)</span></>}
-      </p>
+      <div className="categories-top">
+        <p className="hint categories-summary">
+          {categories.length} تصنيف
+          {withoutCode > 0 && <> · <span className="categories-warning-text">{withoutCode} بدون رمز (لا يولّدون SKU تلقائياً)</span></>}
+        </p>
+        <button className="btn btn-green btn-small" type="button" disabled={busy} onClick={() => { setError(""); setNotice(""); setImporting(true); }}>📊 استيراد من Excel</button>
+      </div>
 
       <form className="categories-form" onSubmit={submit}>
         <label>الرمز (اختياري)
