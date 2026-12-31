@@ -67,7 +67,8 @@ export function PrintPage({ settings, onDone, children }: { settings: ShopSettin
 
 export function PrintedLogo({ settings }: { settings: ShopSettings }) {
   const { branding } = useBranding();
-  return branding?.logo && settings.receipt_logo === "1" ? <img className="invoice-logo" src={branding.logo} alt="" /> : null;
+  const logo = branding?.print_logo || branding?.logo;
+  return logo && settings.receipt_logo === "1" ? <img className="invoice-logo" src={logo} alt="" /> : null;
 }
 
 type InvoiceProps = { sale: ReceiptSale; items: ReceiptItem[]; settings: ShopSettings };

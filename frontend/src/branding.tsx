@@ -1,8 +1,8 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "./api";
 
-type Branding = { app_name: string; app_tagline: string; logo: string | null };
-const DEFAULT_BRANDING: Branding = { app_name: "إدارة المتجر", app_tagline: "نظام الإدارة الاحترافي", logo: null };
+type Branding = { app_name: string; app_tagline: string; logo: string | null; print_logo: string | null };
+const DEFAULT_BRANDING: Branding = { app_name: "إدارة المتجر", app_tagline: "نظام الإدارة الاحترافي", logo: null, print_logo: null };
 // Null until loaded, so the default name does not flash before the shop's own.
 const BrandingContext = createContext<{ branding: Branding | null; reload: () => Promise<void> }>({ branding: null, reload: async () => undefined });
 

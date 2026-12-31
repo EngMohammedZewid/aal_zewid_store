@@ -91,10 +91,10 @@ class SettingsTests(ShopTestCase):
         from api.app import create_app
 
         visitor = TestClient(create_app())
-        default = {"app_name": "إدارة المتجر", "app_tagline": "نظام الإدارة الاحترافي", "logo": None}
+        default = {"app_name": "إدارة المتجر", "app_tagline": "نظام الإدارة الاحترافي", "logo": None, "print_logo": None}
         self.assertEqual(visitor.get("/api/branding").json(), default)
         self.assertEqual(self.client.put("/api/settings", json={"app_name": " محلنا ", "app_tagline": ""}).status_code, 200)
-        self.assertEqual(visitor.get("/api/branding").json(), {"app_name": "محلنا", "app_tagline": "", "logo": None})
+        self.assertEqual(visitor.get("/api/branding").json(), {"app_name": "محلنا", "app_tagline": "", "logo": None, "print_logo": None})
         self.assertEqual(self.client.put("/api/settings", json={"app_name": "x" * 41}).status_code, 400)
         self.assertEqual(self.client.put("/api/settings", json={"app_name": "  "}).json()["app_name"], default["app_name"])
         self.assertEqual(visitor.get("/api/settings").status_code, 401)
@@ -109,12 +109,18 @@ class SettingsTests(ShopTestCase):
         self.assertEqual(self.client.put(path, content=png).status_code, 200)
         self.assertEqual(visitor.get("/api/branding").json()["logo"], "data:image/png;base64," + base64.b64encode(png).decode())
         self.assertNotIn("logo_png", self.client.get("/api/settings").json())
+        self.assertIsNone(visitor.get("/api/branding").json()["print_logo"])
+        self.assertEqual(self.client.put(f"{path}?kind=print", content=png + b"p").status_code, 200)
+        self.assertEqual(self.client.put(f"{path}?kind=other", content=png).status_code, 400)
+        both = visitor.get("/api/branding").json()
+        self.assertNotEqual(both["logo"], both["print_logo"])
         for bad in (b"", b"<svg onload='x'/>", png + b"x" * 1024 * 1024):
             self.assertEqual(self.client.put(path, content=bad).status_code, 400)
         self.assertEqual(self.client.put("/api/settings", json={"receipt_logo": "2"}).status_code, 400)
         self.assertEqual(self.client.put("/api/settings", json={"receipt_logo": "0"}).json()["receipt_logo"], "0")
         self.assertEqual(self.client.delete(path).status_code, 200)
-        self.assertIsNone(visitor.get("/api/branding").json()["logo"])
+        left = visitor.get("/api/branding").json()
+        self.assertEqual((left["logo"], left["print_logo"]), (None, both["print_logo"]))
         self.assertEqual(self.login(self.client, "cashier").status_code, 200)
         self.assertEqual(self.client.put(path, content=png).status_code, 403)
         self.assertEqual(self.client.delete(path).status_code, 403)

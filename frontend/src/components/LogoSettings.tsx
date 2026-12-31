@@ -3,6 +3,7 @@ import { api, ApiError } from "../api";
 import { useBranding } from "../branding";
 
 const MAX_SIDE = 480;
+type Kind = "screen" | "print";
 
 /** Any picture becomes a PNG small enough for the menu and sharp enough for the invoice. */
 async function toPng(file: File): Promise<Blob> {
@@ -18,7 +19,18 @@ async function toPng(file: File): Promise<Blob> {
 }
 
 export function LogoSettings() {
-  const { branding, reload } = useBranding();
+  const { branding } = useBranding();
+  return (
+    <section className="panel settings-form logo-settings">
+      <h2>لوجو المحل</h2>
+      <LogoPicker kind="screen" title="على الشاشة" logo={branding?.logo} empty="لسه مفيش لوجو." hint="بيظهر فوق القائمة وفي صفحة الدخول. بيتحفظ أول ما تختاره." />
+      <LogoPicker kind="print" title="للطباعة (اختياري)" logo={branding?.print_logo} empty={branding?.logo ? "الفاتورة بتستخدم لوجو الشاشة." : "لسه مفيش لوجو."} hint="للفاتورة وتقرير الجلسة. اختار رسمة غامقة على خلفية بيضا، عشان الخلفية الغامقة بتسحب حبر كتير." />
+    </section>
+  );
+}
+
+function LogoPicker({ kind, title, logo, empty, hint }: { kind: Kind; title: string; logo?: string | null; empty: string; hint: string }) {
+  const { reload } = useBranding();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -40,23 +52,23 @@ export function LogoSettings() {
     const file = input.files?.[0];
     if (!file) return;
     run(async () => {
-      await api("/api/branding/logo", { method: "PUT", headers: { "Content-Type": "image/png" }, body: await toPng(file) });
+      await api(`/api/branding/logo?kind=${kind}`, { method: "PUT", headers: { "Content-Type": "image/png" }, body: await toPng(file) });
     }).finally(() => { input.value = ""; });
   }
 
   return (
-    <section className="panel settings-form logo-settings">
-      <h2>لوجو المحل</h2>
+    <div className="logo-picker" role="group" aria-label={`لوجو ${title}`}>
+      <h3>{title}</h3>
       {error && <div className="error" role="alert">{error}</div>}
-      {branding?.logo ? <img src={branding.logo} alt="لوجو المحل" /> : <p className="hint">لسه مفيش لوجو.</p>}
-      <p className="hint">بيظهر فوق القائمة، وفي صفحة الدخول، وعلى الفاتورة وتقرير الجلسة. صورة PNG بخلفية شفافة أو بيضا بتطلع أحسن. بيتحفظ أول ما تختاره.</p>
+      {logo ? <img src={logo} alt={`لوجو المحل ${title}`} /> : <p>{empty}</p>}
+      <p className="hint">{hint}</p>
       <div className="actions">
         <label className={`btn btn-primary ${busy ? "is-busy" : ""}`}>
-          {branding?.logo ? "تغيير اللوجو" : "اختيار صورة"}
-          <input type="file" accept="image/png,image/jpeg,image/webp" aria-label="صورة اللوجو" disabled={busy} onChange={choose} />
+          {logo ? "تغيير اللوجو" : "اختيار صورة"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" aria-label={`صورة اللوجو ${title}`} disabled={busy} onChange={choose} />
         </label>
-        {branding?.logo && <button className="btn btn-danger" type="button" disabled={busy} onClick={() => run(() => api("/api/branding/logo", { method: "DELETE" }))}>إزالة اللوجو</button>}
+        {logo && <button className="btn btn-danger" type="button" disabled={busy} onClick={() => run(() => api(`/api/branding/logo?kind=${kind}`, { method: "DELETE" }))}>إزالة اللوجو</button>}
       </div>
-    </section>
+    </div>
   );
 }
