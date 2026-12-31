@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useBranding } from "../branding";
 import { money, unitLabel } from "../constants";
 import type { ShopSettings } from "../settings";
 
@@ -39,11 +40,15 @@ export function PrintPage({ settings, onDone, children }: { settings: ShopSettin
   done.current = onDone;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      // A logo that is still loading would print as an empty space.
+      await Promise.all([...document.querySelectorAll<HTMLImageElement>(".receipt img")].map((image) => image.decode().catch(() => undefined)));
+      if (!active) return;
       window.print();
       done.current();
     }, 50);
-    return () => window.clearTimeout(timer);
+    return () => { active = false; window.clearTimeout(timer); };
   }, []);
 
   const paper = settings.receipt_paper;
@@ -60,6 +65,11 @@ export function PrintPage({ settings, onDone, children }: { settings: ShopSettin
   );
 }
 
+export function PrintedLogo({ settings }: { settings: ShopSettings }) {
+  const { branding } = useBranding();
+  return branding?.logo && settings.receipt_logo === "1" ? <img className="invoice-logo" src={branding.logo} alt="" /> : null;
+}
+
 type InvoiceProps = { sale: ReceiptSale; items: ReceiptItem[]; settings: ShopSettings };
 
 /** A full-page invoice for A5 and A4. */
@@ -71,6 +81,7 @@ function SheetInvoice({ sale, items, settings }: InvoiceProps) {
   return (
     <>
       <header>
+        <PrintedLogo settings={settings} />
         <div className="invoice-shop">
           {settings.store_name && <h1>{settings.store_name}</h1>}
           {settings.store_address && <p>{settings.store_address}</p>}
@@ -124,6 +135,7 @@ function RollReceipt({ sale, items, settings }: InvoiceProps) {
   return (
     <>
         <header>
+          <PrintedLogo settings={settings} />
           {settings.store_name && <h1>{settings.store_name}</h1>}
           {settings.store_address && <p>{settings.store_address}</p>}
           {settings.store_phone && <p dir="ltr">{settings.store_phone}</p>}

@@ -305,6 +305,7 @@ class SettingsIn(BaseModel):
     store_address: Optional[str] = None
     receipt_footer: Optional[str] = None
     receipt_paper: Optional[str] = None
+    receipt_logo: Optional[str] = None
 
 
 class SectionIn(BaseModel):

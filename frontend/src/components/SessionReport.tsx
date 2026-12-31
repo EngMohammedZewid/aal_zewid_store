@@ -3,7 +3,7 @@ import { api, ApiError } from "../api";
 import { money } from "../constants";
 import { useSettings, type ShopSettings } from "../settings";
 import { Modal } from "./Modal";
-import { PrintPage } from "./Receipt";
+import { PrintedLogo, PrintPage } from "./Receipt";
 
 type Ranked = { name: string; quantity: number; sales: number; profit: number };
 type Report = {
@@ -162,6 +162,7 @@ function PrintedReport({ report, settings, onDone }: { report: Report; settings:
   return (
     <PrintPage settings={settings} onDone={onDone}>
       <header>
+        <PrintedLogo settings={settings} />
         <div className="invoice-shop">{settings.store_name && <h1>{settings.store_name}</h1>}</div>
         <div className="invoice-title"><h2>تقرير جلسة</h2><p>رقم <strong>{report.session_id}</strong></p></div>
       </header>

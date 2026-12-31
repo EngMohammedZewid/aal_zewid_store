@@ -30,7 +30,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="logo">
-          <strong>🏬 {branding?.app_name}</strong>
+          {branding?.logo && <img src={branding.logo} alt="" />}
+          <strong>{branding && !branding.logo && "🏬 "}{branding?.app_name}</strong>
           {branding?.app_tagline && <span>{branding.app_tagline}</span>}
         </div>
         <nav className="nav">

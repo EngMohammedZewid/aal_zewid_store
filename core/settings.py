@@ -1,5 +1,6 @@
 """Shop settings the manager can change: program name, tax rate and receipt header."""
 
+import base64
 from decimal import Decimal, InvalidOperation
 
 from core.db import _now_str, _table_exists, get_connection
@@ -13,9 +14,15 @@ DEFAULTS = {
     "store_address": "",
     "receipt_footer": "شكراً لزيارتكم",
     "receipt_paper": "A5",
+    "receipt_logo": "1",
 }
 RECEIPT_PAPERS = ("58", "80", "A5", "A4")
 TEXT_LIMITS = {"app_name": 40, "app_tagline": 60, "store_name": 80, "store_phone": 40, "store_address": 160, "receipt_footer": 200}
+
+# Kept in the database, so every backup includes it. It is not part of DEFAULTS because of its size.
+LOGO_KEY = "logo_png"
+LOGO_MAX_BYTES = 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def read_settings(cursor):
@@ -50,6 +57,49 @@ def _clean_percent(value):
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
 
+def _store(connection, values):
+    now = _now_str()
+    connection.executemany(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        [(key, value, now) for key, value in values.items()],
+    )
+    connection.commit()
+
+
+def get_branding(db_path):
+    """What the sign-in page may show without a login: the name, the tagline and the logo."""
+    connection = get_connection(db_path)
+    try:
+        settings = read_settings(connection.cursor())
+        row = connection.execute("SELECT value FROM app_settings WHERE key=?", (LOGO_KEY,)).fetchone()
+    finally:
+        connection.close()
+    return {
+        "app_name": settings["app_name"],
+        "app_tagline": settings["app_tagline"],
+        "logo": f"data:image/png;base64,{row['value']}" if row else None,
+    }
+
+
+def save_logo(content, db_path):
+    """Keep a PNG as the shop's logo, or remove it when ``content`` is None."""
+    if content is not None and not content.startswith(PNG_SIGNATURE):
+        return False, "اللوجو لازم يكون صورة PNG."
+    if content is not None and len(content) > LOGO_MAX_BYTES:
+        return False, "صورة اللوجو أكبر من 1 ميجا."
+    connection = get_connection(db_path)
+    try:
+        if content is None:
+            connection.execute("DELETE FROM app_settings WHERE key=?", (LOGO_KEY,))
+            connection.commit()
+        else:
+            _store(connection, {LOGO_KEY: base64.b64encode(content).decode("ascii")})
+        return True, {"saved": content is not None}
+    finally:
+        connection.close()
+
+
 def save_settings(changes, db_path):
     """Save the given keys. Existing invoices keep the tax they were issued with."""
     cleaned = {}
@@ -62,6 +112,10 @@ def save_settings(changes, db_path):
             if value not in RECEIPT_PAPERS:
                 return False, "مقاس ورق الفاتورة غير معروف."
             cleaned[key] = value
+        elif key == "receipt_logo":
+            if value not in ("0", "1"):
+                return False, "اختيار طباعة اللوجو غير صحيح."
+            cleaned[key] = value
         elif key in TEXT_LIMITS:
             cleaned[key] = str(value).strip()
             if len(cleaned[key]) > TEXT_LIMITS[key]:
@@ -72,13 +126,7 @@ def save_settings(changes, db_path):
             return False, "إعداد غير معروف."
     connection = get_connection(db_path)
     try:
-        now = _now_str()
-        connection.executemany(
-            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            [(key, value, now) for key, value in cleaned.items()],
-        )
-        connection.commit()
+        _store(connection, cleaned)
         return True, read_settings(connection.cursor())
     finally:
         connection.close()

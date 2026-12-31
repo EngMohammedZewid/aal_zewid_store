@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { useBranding } from "../branding";
+import { LogoSettings } from "../components/LogoSettings";
 import { ShopSettings, useSettings } from "../settings";
 
 type BackupStatus = { enabled: boolean; directory: string | null; extra_directory: string | null; last_backup_at: string | null; count: number; error: string | null };
@@ -85,9 +86,14 @@ export function SettingsPage() {
               <option value="A4">A4</option>
             </select>
           </label>
+          <label className="settings-check">
+            <input type="checkbox" checked={form.receipt_logo === "1"} onChange={(event) => set("receipt_logo", event.target.checked ? "1" : "0")} />
+            اطبع اللوجو على الفاتورة وتقرير الجلسة
+          </label>
           <button className="btn btn-primary" type="submit" disabled={busy}>حفظ الإعدادات</button>
         </form>
       )}
+      <LogoSettings />
       <section className="panel settings-form">
         <h2>النسخ الاحتياطي</h2>
         {backup?.enabled ? (
