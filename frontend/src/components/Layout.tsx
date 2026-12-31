@@ -31,8 +31,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <aside className="sidebar">
         <div className="logo">
           {branding?.logo && <img src={branding.logo} alt="" />}
-          <strong>{branding && !branding.logo && "🏬 "}{branding?.app_name}</strong>
-          {branding?.app_tagline && <span>{branding.app_tagline}</span>}
+          <div>
+            <strong>{branding && !branding.logo && "🏬 "}{branding?.app_name}</strong>
+            {branding?.app_tagline && <span>{branding.app_tagline}</span>}
+          </div>
         </div>
         <nav className="nav">
           {links.map((link) => (

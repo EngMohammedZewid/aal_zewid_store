@@ -26,9 +26,13 @@ export function LoginPage() {
   return (
     <div className="login-page">
       <form className="login-card" onSubmit={onSubmit}>
-        {branding?.logo && <img className="login-logo" src={branding.logo} alt="" />}
-        <h1>{branding?.app_name || "\u00a0"}</h1>
-        {branding?.app_tagline && <p className="login-tagline">{branding.app_tagline}</p>}
+        <div className="login-brand">
+          {branding?.logo && <img src={branding.logo} alt="" />}
+          <div>
+            <h1>{branding?.app_name || "\u00a0"}</h1>
+            {branding?.app_tagline && <p>{branding.app_tagline}</p>}
+          </div>
+        </div>
         <p className="hint">سجل الدخول بحساب المدير أو الكاشير.</p>
         {error && <div className="error">{error}</div>}
         <div className="form-grid">
