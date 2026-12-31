@@ -1,10 +1,12 @@
-"""Shop settings the manager can change: tax rate and receipt header."""
+"""Shop settings the manager can change: program name, tax rate and receipt header."""
 
 from decimal import Decimal, InvalidOperation
 
 from core.db import _now_str, _table_exists, get_connection
 
 DEFAULTS = {
+    "app_name": "إدارة المتجر",
+    "app_tagline": "نظام الإدارة الاحترافي",
     "tax_percent": "8",
     "store_name": "",
     "store_phone": "",
@@ -13,7 +15,7 @@ DEFAULTS = {
     "receipt_paper": "A5",
 }
 RECEIPT_PAPERS = ("58", "80", "A5", "A4")
-TEXT_LIMITS = {"store_name": 80, "store_phone": 40, "store_address": 160, "receipt_footer": 200}
+TEXT_LIMITS = {"app_name": 40, "app_tagline": 60, "store_name": 80, "store_phone": 40, "store_address": 160, "receipt_footer": 200}
 
 
 def read_settings(cursor):
@@ -64,6 +66,8 @@ def save_settings(changes, db_path):
             cleaned[key] = str(value).strip()
             if len(cleaned[key]) > TEXT_LIMITS[key]:
                 return False, f"النص أطول من {TEXT_LIMITS[key]} حرفاً."
+            if key == "app_name" and not cleaned[key]:
+                cleaned[key] = DEFAULTS[key]
         else:
             return False, "إعداد غير معروف."
     connection = get_connection(db_path)

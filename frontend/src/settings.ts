@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
 export type ShopSettings = {
+  app_name: string;
+  app_tagline: string;
   tax_percent: string;
   store_name: string;
   store_phone: string;

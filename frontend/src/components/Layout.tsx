@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../auth";
+import { useBranding } from "../branding";
 import { PasswordDialog } from "./PasswordDialog";
 
 const LINKS = [
@@ -20,6 +21,7 @@ const LINKS = [
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
+  const { branding } = useBranding();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState("");
   const links = LINKS.filter((link) => user?.role === "manager" || !link.managerOnly);
@@ -28,8 +30,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="logo">
-          <strong>🏬 إدارة المتجر</strong>
-          <span>نظام الإدارة الاحترافي</span>
+          <strong>🏬 {branding?.app_name}</strong>
+          {branding?.app_tagline && <span>{branding.app_tagline}</span>}
         </div>
         <nav className="nav">
           {links.map((link) => (

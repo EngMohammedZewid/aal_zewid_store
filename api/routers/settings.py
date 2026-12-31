@@ -13,6 +13,13 @@ def read(user=Depends(get_current_user)):
     return get_settings(get_db_path())
 
 
+@router.get("/branding")
+def branding():
+    """The program's name for the sign-in page, so it needs no login. Nothing else is shown."""
+    settings = get_settings(get_db_path())
+    return {key: settings[key] for key in ("app_name", "app_tagline")}
+
+
 @router.put("/settings")
 def write(body: SettingsIn, user=Depends(require_manager)):
     return unwrap(save_settings(body.model_dump(exclude_none=True), get_db_path()))

@@ -1,11 +1,13 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
+import { useBranding } from "../branding";
 import { ShopSettings, useSettings } from "../settings";
 
 type BackupStatus = { enabled: boolean; directory: string | null; extra_directory: string | null; last_backup_at: string | null; count: number; error: string | null };
 
 export function SettingsPage() {
   const { settings, reload } = useSettings();
+  const { reload: reloadBranding } = useBranding();
   const [form, setForm] = useState<ShopSettings | null>(null);
   const [backup, setBackup] = useState<BackupStatus | null>(null);
   const [error, setError] = useState("");
@@ -37,7 +39,7 @@ export function SettingsPage() {
     event.preventDefault();
     run(async () => {
       await api("/api/settings", { method: "PUT", body: JSON.stringify(form) });
-      await reload();
+      await Promise.all([reload(), reloadBranding()]);
       return "تم حفظ الإعدادات.";
     });
   }
@@ -56,13 +58,22 @@ export function SettingsPage() {
       {notice && <div className="success" role="status">{notice}</div>}
       {form && (
         <form className="panel form-grid settings-form" onSubmit={save}>
+          <h2>اسم البرنامج</h2>
+          <label>الاسم
+            <input value={form.app_name} maxLength={40} onChange={(event) => set("app_name", event.target.value)} />
+            <span className="field-hint">بيظهر فوق القائمة، وفي صفحة الدخول، وعنوان المتصفح. لو سبته فاضي بيرجع "إدارة المتجر".</span>
+          </label>
+          <label>الجملة اللي تحت الاسم
+            <input value={form.app_tagline} maxLength={60} onChange={(event) => set("app_tagline", event.target.value)} />
+            <span className="field-hint">سيبها فاضية لو مش عايزها تظهر.</span>
+          </label>
           <h2>الضريبة</h2>
           <label>نسبة الضريبة %
             <input value={form.tax_percent} dir="ltr" inputMode="decimal" onChange={(event) => set("tax_percent", event.target.value)} required />
             <span className="field-hint">تُضاف فوق سعر البيع في الفواتير الجديدة فقط. اكتب 0 لو أسعارك شاملة الضريبة أو غير مسجّل.</span>
           </label>
           <h2>الفاتورة المطبوعة</h2>
-          <label>اسم المحل<input value={form.store_name} maxLength={80} onChange={(event) => set("store_name", event.target.value)} /></label>
+          <label>اسم المحل على الفاتورة<input value={form.store_name} maxLength={80} onChange={(event) => set("store_name", event.target.value)} /></label>
           <label>العنوان<input value={form.store_address} maxLength={160} onChange={(event) => set("store_address", event.target.value)} /></label>
           <label>التليفون<input value={form.store_phone} maxLength={40} dir="ltr" onChange={(event) => set("store_phone", event.target.value)} /></label>
           <label>رسالة آخر الفاتورة<input value={form.receipt_footer} maxLength={200} onChange={(event) => set("receipt_footer", event.target.value)} /></label>

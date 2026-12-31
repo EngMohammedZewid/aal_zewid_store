@@ -297,6 +297,8 @@ class DecimalPurchaseReturnIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
+    app_name: Optional[str] = None
+    app_tagline: Optional[str] = None
     tax_percent: Optional[str] = None
     store_name: Optional[str] = None
     store_phone: Optional[str] = None

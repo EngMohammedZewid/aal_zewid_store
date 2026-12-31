@@ -86,6 +86,19 @@ class SettingsTests(ShopTestCase):
         self.assertEqual(self.set_tax("14.50").json()["tax_percent"], "14.5")
         self.assertEqual(self.client.put("/api/settings", json={"store_name": " محل "}).json()["store_name"], "محل")
 
+    def test_program_name_shows_before_login_and_only_the_manager_changes_it(self):
+        from api.app import create_app
+
+        visitor = TestClient(create_app())
+        default = {"app_name": "إدارة المتجر", "app_tagline": "نظام الإدارة الاحترافي"}
+        self.assertEqual(visitor.get("/api/branding").json(), default)
+        self.assertEqual(self.client.put("/api/settings", json={"app_name": " محلنا ", "app_tagline": ""}).status_code, 200)
+        self.assertEqual(visitor.get("/api/branding").json(), {"app_name": "محلنا", "app_tagline": ""})
+        self.assertEqual(self.client.put("/api/settings", json={"app_name": "x" * 41}).status_code, 400)
+        self.assertEqual(self.client.put("/api/settings", json={"app_name": "  "}).json()["app_name"], default["app_name"])
+        self.assertEqual(visitor.get("/api/settings").status_code, 401)
+        self.assertEqual(visitor.put("/api/settings", json={"app_name": "غريب"}).status_code, 401)
+
     def test_cashier_can_read_but_not_change(self):
         self.assertEqual(self.login(self.client, "cashier").status_code, 200)
         self.assertEqual(self.client.get("/api/settings").status_code, 200)

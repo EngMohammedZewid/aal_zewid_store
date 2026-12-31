@@ -24,7 +24,7 @@ a { color: inherit; text-decoration: none; }
   height: 100vh;
 }
 .logo { background: #0f172a; padding: 20px 16px; text-align: right; }
-.logo strong { display: block; font-size: 18px; }
+.logo strong { display: block; font-size: 18px; overflow-wrap: anywhere; }
 .logo span { color: #94a3b8; font-size: 13px; }
 .nav { padding: 12px 0; display: flex; flex-direction: column; gap: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 .nav a { flex-shrink: 0; }
@@ -109,7 +109,8 @@ textarea { width: 100%; min-height: 70px; }
 
 .login-page { min-height: 100vh; display: grid; place-items: center; background: #1e293b; }
 .login-card { width: min(420px, calc(100% - 32px)); background: white; border-radius: 16px; padding: 28px; }
-.login-card h1 { margin-top: 0; }
+.login-card h1 { margin-top: 0; overflow-wrap: anywhere; }
+.login-tagline { margin: -14px 0 12px; color: #475569; font-weight: 700; }
 .form-grid { display: grid; gap: 10px; }
 .form-grid label { display: grid; gap: 4px; font-weight: 700; color: #334155; }
 .error { background: #fee2e2; color: #991b1b; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; }
