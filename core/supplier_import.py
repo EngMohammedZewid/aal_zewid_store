@@ -40,13 +40,18 @@ def build_workbook(db_path, include_suppliers):
             suppliers = [dict(row) for row in connection.execute(f"SELECT {', '.join(FIELDS)} FROM suppliers ORDER BY id")]
         finally:
             connection.close()
+    return write_sheet(DATA_SHEET, COLUMNS, suppliers)
+
+
+def write_sheet(title, columns, rows, help_rows=()):
+    """One sheet of text columns with a header, and an optional sheet of instructions."""
     book = Workbook()
     sheet = book.active
-    sheet.title = DATA_SHEET
+    sheet.title = title
     sheet.sheet_view.rightToLeft = True
     sheet.freeze_panes = "A2"
     sheet.row_dimensions[1].height = 26
-    for column, (_, header, width) in enumerate(COLUMNS, start=1):
+    for column, (_, header, width) in enumerate(columns, start=1):
         letter = get_column_letter(column)
         sheet.column_dimensions[letter].width = width
         sheet.column_dimensions[letter].number_format = "@"  # text, so a phone keeps its leading zero
@@ -54,62 +59,79 @@ def build_workbook(db_path, include_suppliers):
         cell.font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1E293B")
         cell.alignment = Alignment(horizontal="center", vertical="center")
-    for index, supplier in enumerate(suppliers, start=2):
-        for column, key in enumerate(FIELDS, start=1):
-            value = clean_text(supplier[key])
+    for index, row in enumerate(rows, start=2):
+        for column, (key, _, _) in enumerate(columns, start=1):
+            value = clean_text(row[key])
             if value:
                 cell = sheet.cell(index, column, value)
                 cell.data_type = "s"
                 cell.number_format = "@"
                 cell.font = Font(name="Arial", size=11)
+    if help_rows:
+        guide = book.create_sheet("تعليمات")
+        guide.sheet_view.rightToLeft = True
+        for letter, width in zip("ABC", (20, 80, 26)):
+            guide.column_dimensions[letter].width = width
+        for index, texts in enumerate(help_rows, start=1):
+            for column, text in enumerate(texts, start=1):
+                cell = guide.cell(index, column, text)
+                cell.font = Font(name="Arial", size=11, bold=index == 1)
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
     output = BytesIO()
     book.save(output)
     return output.getvalue()
 
 
-def _read(content):
+def _restore_mobile_zero(row, key, text, is_number):
+    if key == "phone" and is_number and _MOBILE_WITHOUT_ZERO.fullmatch(text):
+        text = "0" + text
+        row["warnings"].append(f"Excel شال الصفر من أول الهاتف، فرجّعناه: {text}")
+    return text
+
+
+def read_sheet(content, title, headers, item, template, fix=None):
+    """Rows of a sheet written by ``write_sheet``; the first header is the required name."""
     values, formulas = open_book(content)
-    name = DATA_SHEET if DATA_SHEET in values.sheetnames else values.sheetnames[0]
+    name = title if title in values.sheetnames else values.sheetnames[0]
     sheet, source = values[name], formulas[name]
     if not hasattr(sheet, "iter_rows"):
         raise ImportFileError("مفيش بيانات في الملف.")
-    known = {category_name_key(header): key for key, header in HEADERS.items()}
+    known = {category_name_key(header): key for key, header in headers.items()}
     columns = {}
     for cell in sheet[1]:
         key = known.get(category_name_key(cell.value))
         if key in columns:
-            raise ImportFileError(f"العمود «{HEADERS[key]}» مكرر في الملف.")
+            raise ImportFileError(f"العمود «{headers[key]}» مكرر في الملف.")
         if key:
             columns[key] = cell.column
     if "name" not in columns:
-        raise ImportFileError("أعمدة الملف غير معروفة. استخدم نموذج المورّدين اللي بينزل من البرنامج.")
+        raise ImportFileError(f"أعمدة الملف غير معروفة. استخدم {template} اللي بينزل من البرنامج.")
     rows = []
     for index in range(2, sheet.max_row + 1):
-        row = {"row": index, "values": {}, "errors": [], "warnings": []}
+        row = {"row": index, "values": {}, "details": [], "errors": [], "warnings": []}
         for key, column in columns.items():
             cell = sheet.cell(index, column)
             value = cell.value
             if cell.data_type == "e" or (value is None and source.cell(index, column).data_type == "f"):
-                row["errors"].append(f"خانة «{HEADERS[key]}» فيها معادلة مش مقروءة. اكتب القيمة نفسها.")
+                row["errors"].append(f"خانة «{headers[key]}» فيها معادلة مش مقروءة. اكتب القيمة نفسها.")
                 continue
             is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
             text = str(int(value)) if is_number and float(value).is_integer() else clean_text(value)
-            if key == "phone" and is_number and _MOBILE_WITHOUT_ZERO.fullmatch(text):
-                text = "0" + text
-                row["warnings"].append(f"Excel شال الصفر من أول الهاتف، فرجّعناه: {text}")
+            if fix:
+                text = fix(row, key, text, is_number)
             if text:
                 row["values"][key] = text
         if row["values"] or row["errors"]:
             rows.append(row)
             if len(rows) > MAX_ROWS:
-                raise ImportFileError(f"الملف فيه أكتر من {MAX_ROWS} مورّد. قسّمه على أكتر من ملف.")
+                raise ImportFileError(f"الملف فيه أكتر من {MAX_ROWS} {item}. قسّمه على أكتر من ملف.")
     if not rows:
-        raise ImportFileError("مفيش مورّدين في الملف.")
+        raise ImportFileError("الملف فاضي. املا السطور اللي تحت العناوين.")
     return rows
 
 
 def _plan(connection, content):
-    rows = _read(content)
+    rows = read_sheet(content, DATA_SHEET, HEADERS, "مورّد", "نموذج المورّدين", _restore_mobile_zero)
     saved = {}
     for supplier in connection.execute(f"SELECT id, {', '.join(FIELDS)} FROM suppliers"):
         saved.setdefault(category_name_key(supplier["name"]), []).append(supplier)
@@ -118,7 +140,7 @@ def _plan(connection, content):
         values, errors = row["values"], row["errors"]
         key = category_name_key(values.get("name"))
         matches = saved.get(key, []) if key else []
-        row["details"], operation = [], None
+        operation = None
         if not key:
             errors.append("اسم المورّد مطلوب.")
         elif key in seen:
@@ -141,7 +163,12 @@ def _plan(connection, content):
         if operation and not errors:
             operations.append(operation)
     signature = json.dumps([hashlib.sha256(content).hexdigest(), operations], sort_keys=True, ensure_ascii=False)
-    summary = {
+    return summarize(rows, signature), operations
+
+
+def summarize(rows, signature):
+    """What the preview shows. The digest changes when the file or the planned changes do."""
+    return {
         "digest": hashlib.sha256(signature.encode()).hexdigest(),
         "counts": {action: sum(row["action"] == action for row in rows) for action in ("add", "update", "same", "error")},
         "rows": [
@@ -150,7 +177,6 @@ def _plan(connection, content):
             if row["action"] != "same"
         ],
     }
-    return summary, operations
 
 
 def preview_import(content, db_path):
@@ -165,6 +191,11 @@ def preview_import(content, db_path):
 
 def apply_import(content, digest, db_path):
     """Save the previewed changes, all or nothing."""
+    return save_plan("suppliers", _plan, content, digest, db_path)
+
+
+def save_plan(table, plan, content, digest, db_path):
+    """Plan the file again under the write lock and save it to ``table``."""
     try:
         back_up(db_path)
     except Exception:
@@ -172,7 +203,7 @@ def apply_import(content, digest, db_path):
     connection = get_connection(db_path)
     try:
         connection.execute("BEGIN IMMEDIATE")
-        summary, operations = _plan(connection, content)
+        summary, operations = plan(connection, content)
         if summary["digest"] != digest:
             return False, "بيانات البرنامج اتغيّرت بعد المعاينة. ارفع الملف تاني وراجع المعاينة."
         if summary["counts"]["error"]:
@@ -180,12 +211,12 @@ def apply_import(content, digest, db_path):
         if not operations:
             return False, "مفيش تغييرات تتحفظ."
         for operation in operations:
-            fields = list(operation["values"])  # names come from FIELDS, never from the file
+            fields = list(operation["values"])  # names come from the code, never from the file
             data = [operation["values"][field] for field in fields]
             if operation["id"] is None:
-                connection.execute(f"INSERT INTO suppliers ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})", data)
+                connection.execute(f"INSERT INTO {table} ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})", data)
             else:
-                connection.execute(f"UPDATE suppliers SET {', '.join(f'{field}=?' for field in fields)} WHERE id=?", [*data, operation["id"]])
+                connection.execute(f"UPDATE {table} SET {', '.join(f'{field}=?' for field in fields)} WHERE id=?", [*data, operation["id"]])
         connection.commit()
         return True, {"added": summary["counts"]["add"], "updated": summary["counts"]["update"]}
     except ImportFileError as error:
