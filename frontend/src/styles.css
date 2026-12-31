@@ -428,6 +428,8 @@ input[readonly] { background: #f1f5f9; color: #475569; }
 .logo > div { flex: 1; min-width: 0; }
 .logo img { flex: none; max-width: 76px; height: 52px; object-fit: contain; background: white; border-radius: 8px; padding: 4px; }
 .logo-settings { margin-bottom: 16px; }
+.logo-picker + .logo-picker { margin-top: 16px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+.logo-picker h3 { margin: 0 0 8px; font-size: 15px; }
 .logo-settings img { display: block; max-width: 100%; height: 110px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; }
 .logo-settings label { position: relative; cursor: pointer; }
 .logo-settings label input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }

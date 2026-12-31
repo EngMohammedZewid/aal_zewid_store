@@ -20,7 +20,8 @@ RECEIPT_PAPERS = ("58", "80", "A5", "A4")
 TEXT_LIMITS = {"app_name": 40, "app_tagline": 60, "store_name": 80, "store_phone": 40, "store_address": 160, "receipt_footer": 200}
 
 # Kept in the database, so every backup includes it. It is not part of DEFAULTS because of its size.
-LOGO_KEY = "logo_png"
+# The print logo is optional: a dark logo made for the screen would use a lot of ink on paper.
+LOGO_KEYS = {"screen": "logo_png", "print": "logo_print_png"}
 LOGO_MAX_BYTES = 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -68,22 +69,26 @@ def _store(connection, values):
 
 
 def get_branding(db_path):
-    """What the sign-in page may show without a login: the name, the tagline and the logo."""
+    """What the sign-in page may show without a login: the name, the tagline and the logos."""
     connection = get_connection(db_path)
     try:
         settings = read_settings(connection.cursor())
-        row = connection.execute("SELECT value FROM app_settings WHERE key=?", (LOGO_KEY,)).fetchone()
+        saved = {row["key"]: row["value"] for row in connection.execute("SELECT key, value FROM app_settings WHERE key IN (?, ?)", tuple(LOGO_KEYS.values()))}
     finally:
         connection.close()
+    logos = {kind: f"data:image/png;base64,{saved[key]}" if key in saved else None for kind, key in LOGO_KEYS.items()}
     return {
         "app_name": settings["app_name"],
         "app_tagline": settings["app_tagline"],
-        "logo": f"data:image/png;base64,{row['value']}" if row else None,
+        "logo": logos["screen"],
+        "print_logo": logos["print"],
     }
 
 
-def save_logo(content, db_path):
+def save_logo(content, db_path, kind="screen"):
     """Keep a PNG as the shop's logo, or remove it when ``content`` is None."""
+    if kind not in LOGO_KEYS:
+        return False, "نوع اللوجو غير معروف."
     if content is not None and not content.startswith(PNG_SIGNATURE):
         return False, "اللوجو لازم يكون صورة PNG."
     if content is not None and len(content) > LOGO_MAX_BYTES:
@@ -91,10 +96,10 @@ def save_logo(content, db_path):
     connection = get_connection(db_path)
     try:
         if content is None:
-            connection.execute("DELETE FROM app_settings WHERE key=?", (LOGO_KEY,))
+            connection.execute("DELETE FROM app_settings WHERE key=?", (LOGO_KEYS[kind],))
             connection.commit()
         else:
-            _store(connection, {LOGO_KEY: base64.b64encode(content).decode("ascii")})
+            _store(connection, {LOGO_KEYS[kind]: base64.b64encode(content).decode("ascii")})
         return True, {"saved": content is not None}
     finally:
         connection.close()

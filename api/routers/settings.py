@@ -21,13 +21,13 @@ def branding():
 
 
 @router.put("/branding/logo")
-async def write_logo(request: Request, user=Depends(require_manager)):
-    return unwrap(save_logo(await read_upload(request), get_db_path()))
+async def write_logo(request: Request, kind: str = "screen", user=Depends(require_manager)):
+    return unwrap(save_logo(await read_upload(request), get_db_path(), kind))
 
 
 @router.delete("/branding/logo")
-def remove_logo(user=Depends(require_manager)):
-    return unwrap(save_logo(None, get_db_path()))
+def remove_logo(kind: str = "screen", user=Depends(require_manager)):
+    return unwrap(save_logo(None, get_db_path(), kind))
 
 
 @router.put("/settings")
