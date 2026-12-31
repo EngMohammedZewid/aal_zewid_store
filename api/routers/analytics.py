@@ -10,6 +10,7 @@ from fastapi.responses import Response
 
 from api.deps import get_db_path, require_manager
 from core.db import get_combined_report_rows, get_financial_overview, get_sales_chart_data, get_top_selling_products_data
+from core.pos_analysis import pos_analysis
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -18,6 +19,14 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 def overview(date_from: Optional[str] = None, date_to: Optional[str] = None, user=Depends(require_manager)):
     try:
         return get_financial_overview(db_path=get_db_path(), date_from=date_from, date_to=date_to)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@router.get("/pos")
+def point_of_sale(date_from: Optional[str] = None, date_to: Optional[str] = None, user=Depends(require_manager)):
+    try:
+        return pos_analysis(get_db_path(), date_from, date_to)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
