@@ -56,7 +56,7 @@ export function differenceText(value: number) {
   return `${value < 0 ? "عجز" : "زيادة"} ${money(Math.abs(value))}`;
 }
 
-function duration(minutes: number | null) {
+export function duration(minutes: number | null) {
   if (minutes == null) return "—";
   const hours = Math.floor(minutes / 60);
   return hours ? `${hours} س ${minutes % 60} د` : `${minutes} د`;

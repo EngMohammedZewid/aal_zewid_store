@@ -395,3 +395,25 @@ input[readonly] { background: #f1f5f9; color: #475569; }
   .receipt-sheet .session-groups h3 { background: #d9d9d9; color: #222; padding: 2px 8px; margin: 0 0 2px; border-radius: 4px; }
   .receipt-sheet .session-groups dl { border: 0; padding: 0 4px; }
 }
+
+/* POS analysis */
+.pa-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pa-cards small { display: block; margin-top: 6px; color: #64748b; font-size: 12px; }
+.pa-cards .pa-delta { display: inline; margin: 0; color: inherit; }
+.pa-panel .recharts-wrapper { direction: ltr; }
+.pa-cards .pa-delta.good { color: #15803d; }
+.pa-cards .pa-delta.bad { color: #b91c1c; }
+.pa-alerts { margin-bottom: 16px; }
+.pa-panel { margin-bottom: 16px; }
+.pa-panel h2 { margin-bottom: 4px; }
+.pa-panel .hint { margin: 0 0 12px; }
+.pa-tooltip { background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; font-size: 13px; direction: rtl; text-align: right; }
+.pa-tooltip strong, .pa-tooltip span { display: block; }
+.pa-legend { display: inline-flex; align-items: center; gap: 4px; margin-inline-end: 12px; }
+.pa-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.pa-sessions { max-height: 460px; }
+.pa-sessions thead th { position: sticky; top: 0; z-index: 1; }
+.pa-short { color: #b91c1c; font-weight: 700; }
+.pa-over { color: #1d4ed8; font-weight: 700; }
+.pa-flags { display: flex; gap: 4px; flex-wrap: wrap; }
+@media (max-width: 1100px) { .pa-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
