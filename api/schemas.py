@@ -297,12 +297,15 @@ class DecimalPurchaseReturnIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
+    app_name: Optional[str] = None
+    app_tagline: Optional[str] = None
     tax_percent: Optional[str] = None
     store_name: Optional[str] = None
     store_phone: Optional[str] = None
     store_address: Optional[str] = None
     receipt_footer: Optional[str] = None
     receipt_paper: Optional[str] = None
+    receipt_logo: Optional[str] = None
 
 
 class SectionIn(BaseModel):
